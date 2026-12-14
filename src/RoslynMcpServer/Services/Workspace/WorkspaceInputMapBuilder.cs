@@ -43,7 +43,7 @@ internal static class WorkspaceInputMapBuilder
         var multiTarget = MultiTargetCoverage(instances);
         var reasons = CoverageReasons(loadGraphComplete, multiTarget, metadataOnly);
         var categories = CreateCategories(solution, instances, paths, metadataOnly, multiTarget);
-        var searchRoots = SolutionManager.ComputeWatchRoots(
+        var searchRoots = WorkspaceWatchRoots.Compute(
             loadedWorkspacePath,
             instances.Select(static instance => instance.FilePath));
 

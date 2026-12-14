@@ -258,7 +258,7 @@ public sealed class WorkspaceInputWatcherDeliveryTests : IClassFixture<Workspace
     public async Task Search_roots_ignore_the_linked_directory_and_its_loose_neighbor()
     {
         var session = _fixture.Session;
-        var expected = SolutionManager.ComputeWatchRoots(
+        var expected = WorkspaceWatchRoots.Compute(
             _fixture.SolutionPath,
             new[] { _fixture.AppProjectPath, _fixture.OtherProjectPath });
         Assert.Equal(expected, _fixture.Map.SearchRoots);

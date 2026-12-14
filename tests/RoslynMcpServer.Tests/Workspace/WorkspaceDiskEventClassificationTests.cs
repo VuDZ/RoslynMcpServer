@@ -263,7 +263,7 @@ public sealed class WorkspaceDiskEventClassificationTests
             new[] { fixture.ProjectFile, fixture.OtherProject },
             processCurrentDirectory: fixture.Root);
         Assert.Equal(
-            SolutionManager.ComputeWatchRoots(fixture.SolutionPath, new[] { fixture.ProjectFile, fixture.OtherProject }),
+            WorkspaceWatchRoots.Compute(fixture.SolutionPath, new[] { fixture.ProjectFile, fixture.OtherProject }),
             roots);
         Assert.DoesNotContain(roots, root => Same(root, fixture.LinkedDirectory));
     }

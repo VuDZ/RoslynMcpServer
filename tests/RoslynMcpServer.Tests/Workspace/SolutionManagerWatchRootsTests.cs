@@ -12,7 +12,7 @@ public sealed class SolutionManagerWatchRootsTests
         var sln = Path.Combine(slnDir, "App.sln");
         var nestedProject = Path.Combine(slnDir, "src", "Lib.csproj");
 
-        var roots = SolutionManager.ComputeWatchRoots(sln, [nestedProject]);
+        var roots = WorkspaceWatchRoots.Compute(sln, [nestedProject]);
 
         Assert.Equal([slnDir], roots);
     }
@@ -26,7 +26,7 @@ public sealed class SolutionManagerWatchRootsTests
         var nestedProject = Path.Combine(slnDir, "src", "App.csproj");
         var externalProject = Path.Combine(externalDir, "Lib.csproj");
 
-        var roots = SolutionManager.ComputeWatchRoots(sln, [nestedProject, externalProject]);
+        var roots = WorkspaceWatchRoots.Compute(sln, [nestedProject, externalProject]);
 
         Assert.Equal(2, roots.Count);
         Assert.Contains(slnDir, roots);
@@ -41,7 +41,7 @@ public sealed class SolutionManagerWatchRootsTests
         var sln = Path.Combine(slnDir, "App.sln");
         var invalid = "bad" + Path.GetInvalidPathChars()[0] + ".csproj";
 
-        var roots = SolutionManager.ComputeWatchRoots(
+        var roots = WorkspaceWatchRoots.Compute(
             sln,
             [null, string.Empty, "   ", invalid]);
 
@@ -56,7 +56,7 @@ public sealed class SolutionManagerWatchRootsTests
         var sln = Path.Combine(repoDir, "App.sln");
         var siblingProject = Path.Combine(siblingDir, "Lib.csproj");
 
-        var roots = SolutionManager.ComputeWatchRoots(sln, [siblingProject]);
+        var roots = WorkspaceWatchRoots.Compute(sln, [siblingProject]);
 
         Assert.Equal(2, roots.Count);
         Assert.Contains(repoDir, roots);
@@ -66,7 +66,7 @@ public sealed class SolutionManagerWatchRootsTests
     [Fact]
     public void ComputeWatchRoots_unix_style_absolute_paths_stay_rooted()
     {
-        var roots = SolutionManager.ComputeWatchRoots(
+        var roots = WorkspaceWatchRoots.Compute(
             "/home/foo/app.sln",
             ["/home/foo/src/App.csproj", "/opt/ext/Lib.csproj"]);
 
@@ -77,12 +77,24 @@ public sealed class SolutionManagerWatchRootsTests
     }
 
     [Fact]
+    public void ComputeWatchRoots_keeps_only_the_volume_root_when_it_contains_every_project()
+    {
+        var root = Path.GetPathRoot(Path.GetFullPath(Path.GetTempPath()))!;
+        var solution = Path.Combine(root, "App.sln");
+        var project = Path.Combine(root, "src", "Lib", "Lib.csproj");
+
+        var roots = WorkspaceWatchRoots.Compute(solution, [project, project]);
+
+        Assert.Equal([root], roots);
+    }
+
+    [Fact]
     public void ComputeWatchRoots_null_project_list_keeps_loaded_directory()
     {
         var slnDir = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "RoslynMcpWatch", "repo"));
         var sln = Path.Combine(slnDir, "App.sln");
 
-        var roots = SolutionManager.ComputeWatchRoots(sln, projectFilePaths: null);
+        var roots = WorkspaceWatchRoots.Compute(sln, projectFilePaths: null);
 
         Assert.Equal([slnDir], roots);
     }

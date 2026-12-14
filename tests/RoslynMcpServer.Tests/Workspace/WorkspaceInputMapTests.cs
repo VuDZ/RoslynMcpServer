@@ -242,7 +242,7 @@ public sealed class WorkspaceInputMapTests : IClassFixture<WorkspaceInputMapTest
     [Fact]
     public void Search_roots_stay_the_loaded_workspace_and_project_directories()
     {
-        var expected = SolutionManager.ComputeWatchRoots(
+        var expected = WorkspaceWatchRoots.Compute(
             _fixture.SolutionPath,
             [_fixture.InnerProjectPath, _fixture.ExternalProjectPath]);
         Assert.Equal(expected, _fixture.Map.SearchRoots);

@@ -950,8 +950,8 @@ public sealed class UtilityTools
 
     /// <summary>
     /// Resolves search roots. Explicit <paramref name="directoryPath"/> is a single full path.
-    /// When omitted: <see cref="SolutionManager.ComputeWatchRoots"/> (loaded file dir в€Є project dirs);
-    /// empty list falls back to <paramref name="processCurrentDirectory"/>.
+    /// Otherwise <see cref="WorkspaceWatchRoots.Compute"/> combines the workspace and project directories.
+    /// An empty list falls back to <paramref name="processCurrentDirectory"/>.
     /// </summary>
     internal static IReadOnlyList<string> ResolveSearchRoots(
         string? directoryPath,
@@ -964,7 +964,7 @@ public sealed class UtilityTools
             return [Path.GetFullPath(directoryPath)];
         }
 
-        var roots = SolutionManager.ComputeWatchRoots(loadedFilePath, projectFilePaths);
+        var roots = WorkspaceWatchRoots.Compute(loadedFilePath, projectFilePaths);
         if (roots.Count > 0)
         {
             return roots;

@@ -97,6 +97,35 @@ public sealed class SolutionManagerPassedLoadArgsTests : IDisposable
     }
 
     [Fact]
+    public async Task First_shadow_copy_publication_records_explicit_load_and_clears_lazy_failure()
+    {
+        var missing = Path.Combine(_root, "Missing.csproj").Replace('\\', '/');
+        File.WriteAllText(
+            Path.Combine(_root, RoslynMcpFileSettings.FileName),
+            $$"""{"workspace-path": "{{missing}}"}""");
+        var settings = RoslynMcpFileSettings.LoadFromDirectories(executableDirectory: null, workingDirectory: _root);
+        var manager = SolutionManagerTestFactory.Create(settings);
+
+        try
+        {
+            await manager.EnsureWorkspaceFromConfigAsync();
+            Assert.NotNull(manager.LastLazyLoadFailureReport);
+            Assert.Equal(WorkspaceLoadSource.None, manager.WorkspaceLoadSource);
+
+            await manager.LoadAndPrepareAsync(_csprojPath, shadowCopyInSolutionAnalyzers: true, CancellationToken.None);
+
+            Assert.False(manager.LastLoadWasCacheHit);
+            Assert.NotNull(manager.GetCurrentSolution());
+            Assert.Equal(WorkspaceLoadSource.ExplicitLoad, manager.WorkspaceLoadSource);
+            Assert.Null(manager.LastLazyLoadFailureReport);
+        }
+        finally
+        {
+            await manager.ClearWorkspaceAsync();
+        }
+    }
+
+    [Fact]
     public async Task LoadAndPrepare_omitted_platform_does_not_reopen_or_clear_x64()
     {
         var manager = SolutionManagerTestFactory.Create();
