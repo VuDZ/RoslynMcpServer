@@ -701,3 +701,11 @@ Idempotent. Profile `full` is a no-op. Sends `tools/list_changed` only when tool
 **Parameters:** *(none)*
 
 </details>
+
+## Agent tools by version
+
+See the [changelog](../CHANGELOG.md) for tool and behavior changes and [the server project](../src/RoslynMcpServer/RoslynMcpServer.csproj) for the current version.
+
+Rapid TIA was introduced in **1.6.0**. `estimate_affected_tests` uses saved edits and compiled type dependencies to select VSTest projects and classes. With `run: true`, it builds the selected projects in order before running their tests in parallel. Use `maxParallelProjects: 1` to build and test each project in turn when projects share resources. See the [architecture](ARCHITECTURE.md#rapid-tia) for coverage and limitations.
+
+In **1.5.9**, name-based declaration search moved to source-only lookup. Provenance replay gained support for newer compatible BuildHost binlogs and reports each file's format. A recoverable read error still rejects that file's provenance.

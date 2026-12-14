@@ -234,7 +234,7 @@ For a new or changed built-in MCP tool:
 4. Add the tool once to `McpToolCatalog` with the correct group and classification.
 5. Register new constructor dependencies in `RoslynMcpServiceCollectionExtensions`; do not construct heavyweight services inside tools.
 6. Add focused xUnit coverage for the service/parser and catalog or activation behavior.
-7. Update `README.md` tool history/reference and [`AGENTS.md.sample`](../samples/AGENTS.md.sample) only when agent-visible policy changes.
+7. Update the [tool history and reference](tools.md#agent-tools-by-version) and [`AGENTS.md.sample`](../samples/AGENTS.md.sample) only when agent-visible policy changes.
 8. Build and test through the MCP tools. For a shippable behavior change, apply the repository versioning and publish/reload procedure.
 
 Prefer cancellation-aware async I/O, minimal diffs, and deterministic helper logic. New long-running operations need an explicit budget and a context-safe response shape.

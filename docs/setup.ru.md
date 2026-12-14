@@ -66,11 +66,13 @@ tar -xzf RoslynMcpServer-<version>-linux-x64-self-contained.tar.gz
 
 ## Первый запуск
 
-Готовые архивы лежат в [GitHub Releases](https://github.com/VuDZ/RoslynMcpServer/releases), их установка описана в [быстром старте README](../README.ru.md#быстрый-старт). Ниже — сборка сервера из исходников.
-
 Используйте **published executable**, а не `dotnet run`. Publish self-contained и ReadyToRun, но намеренно не single-file: Roslyn, MSBuild, analyzers и BuildHost загружают сборки динамически.
 
-### 1. Собрать сервер
+### 1. Получить исполняемый файл
+
+Распакуйте [релиз](https://github.com/VuDZ/RoslynMcpServer/releases) для своей платформы. Оставьте исполняемый файл и его зависимости в одном каталоге. В Windows путь к серверу — `RoslynMCP/RoslynMcpServer.exe`, в Linux и macOS — `RoslynMCP/RoslynMcpServer`. Команды скачивания есть в [быстром старте README](../README.ru.md#быстрый-старт).
+
+Для сборки из исходников выполните в корне репозитория сервера команду с RID вашей платформы. Пример для Windows x64.
 
 ```bash
 dotnet publish src/RoslynMcpServer/RoslynMcpServer.csproj -c Release -r win-x64
@@ -90,9 +92,9 @@ dotnet publish src/RoslynMcpServer/RoslynMcpServer.csproj -c Release -r win-x64
 {
   "mcpServers": {
     "roslyn-mcp-server": {
-      "command": "REPO_ROOT",
+      "command": "C:/Tools/RoslynMCP/RoslynMcpServer.exe",
       "env": {
-        "ROSLYN_MCP_WORKSPACE": "LOCAL_ROOT/YourApp"
+        "ROSLYN_MCP_WORKSPACE": "C:/src/YourApp"
       }
     }
   }
@@ -119,13 +121,13 @@ dotnet publish src/RoslynMcpServer/RoslynMcpServer.csproj -c Release -r win-x64
 
 ### Установщик OpenCode
 
-После `dotnet publish` в каталоге publish лежат [`install2opencode.ps1`](../scripts/install2opencode.ps1) и [`AGENTS.md.sample`](../samples/AGENTS.md.sample) рядом с исполняемым файлом хоста. На Linux скрипт запускается через `pwsh`, не через bash.
+В архиве и в каталоге publish рядом с исполняемым файлом лежат [`install2opencode.ps1`](../scripts/install2opencode.ps1) и [`AGENTS.md.sample`](../samples/AGENTS.md.sample). На Linux и macOS запускайте скрипт через `pwsh`.
 
 Из корня **целевого проекта** (вашего приложения, не этого репозитория):
 
 ```powershell
-cd LOCAL_ROOT/YourApp
-& "REPO_ROOT/bin/Release/net11.0/win-x64/publish/install2opencode.ps1"
+Set-Location C:/src/YourApp
+& "C:/Tools/RoslynMCP/install2opencode.ps1"
 ```
 
 Скрипт:
@@ -135,14 +137,18 @@ cd LOCAL_ROOT/YourApp
 
 **Таймаут MCP-хоста OpenCode:** по умолчанию OpenCode обрывает MCP `tools/call` примерно через **60 секунд**. Это **не** аргумент тула `timeoutSeconds` у `run_dotnet_test` / `run_dotnet_run`. Без увеличения host timeout длинные build/test падают с `McpError: MCP error -32001: Request timed out` (~60 с), даже если передать `timeoutSeconds: 900`. Укажите `"timeout": 600000` (или больше) в записи сервера — см. [`opencode.json.sample`](../samples/opencode.json.sample). `install2opencode.ps1` проставляет это сам. Если старая сборка OpenCode игнорирует per-server `timeout`, добавьте также `"experimental": { "mcp_timeout": 600000 }`.
 
-Пример блока сервера:
+Пример `opencode.json`
 
 ```json
-"roslyn-mcp-server": {
-  "type": "local",
-  "command": ["REPO_ROOT"],
-  "timeout": 600000,
-  "enabled": true
+{
+  "mcp": {
+    "roslyn-mcp-server": {
+      "type": "local",
+      "command": ["C:/Tools/RoslynMCP/RoslynMcpServer.exe"],
+      "timeout": 600000,
+      "enabled": true
+    }
+  }
 }
 ```
 
@@ -223,12 +229,6 @@ cd LOCAL_ROOT/YourApp
   "direct-project-guidance": "Откройте или соберите YourApp.sln, чтобы применились настройки решения."
 }
 ```
-
-## История agent-tools по версиям
-
-[CHANGELOG.md](../CHANGELOG.md). Правила агента — [`AGENTS.md.sample`](../samples/AGENTS.md.sample).
-
-Rapid TIA появилась в версии **1.6.0**. `estimate_affected_tests` по сохранённым правкам и зависимостям скомпилированных типов выбирает проекты и классы VSTest. При `run: true` инструмент по очереди собирает выбранные проекты, затем запускает тесты параллельно. Если проекты делят ресурсы, передайте `maxParallelProjects: 1`, чтобы собирать и тестировать каждый проект по очереди. См. [справочник](tools.ru.md) и [архитектуру](ARCHITECTURE.md#rapid-tia).
 
 ## Каталог пользователя
 

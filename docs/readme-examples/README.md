@@ -29,6 +29,12 @@ git -C jellyfin checkout .                    # undo it
 The last entry in `calls.json` applies the rename with `previewOnly: false`, so it changes the checkout.
 Remove it to keep the run read-only.
 
+## A rename preview in this repository
+
+1. Run `find_implementations` on [`ICliProgressReporter`](../../src/RoslynMcpServer/Services/Build/CliProgress.cs). Look for the [server adapter](../../src/RoslynMcpServer/Tools/McpToolProgressReporter.cs) and the test reporters in [CliProgressTests](../../tests/RoslynMcpServer.Tests/Build/CliProgressTests.cs) and [DotNetBuildProbeTests](../../tests/RoslynMcpServer.Tests/Build/DotNetBuildProbeTests.cs).
+2. Run `rename_symbol` on the interface method `Report` with `newName: "ReportProgress"`, `scope: "solution"` and `previewOnly: true`. The preview lists references, including `progress.Reporter.Report(...)` in the [CLI runner](../../src/RoslynMcpServer/Services/Build/DotNetCliRunner.cs). It omits the method declarations.
+3. Check that the adapter's `_progress.Report(...)` is absent from the preview. It calls .NET's `IProgress<T>.Report`.
+
 ## What each README claim rests on
 
 | README claim | Evidence |

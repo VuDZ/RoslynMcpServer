@@ -66,13 +66,13 @@ The host is `RoslynMCP/RoslynMcpServer`.
 
 ## First setup
 
-Prebuilt archives are on [GitHub Releases](https://github.com/VuDZ/RoslynMcpServer/releases); the [README quick start](../README.md#quick-start) covers them. The steps below build the server from source.
-
 Run the **published executable**, not `dotnet run`. The publish is self-contained and ReadyToRun, but intentionally not single-file because Roslyn, MSBuild, analyzers, and BuildHost dependencies are loaded dynamically.
 
-### 1. Publish the server
+### 1. Get the executable
 
-From this repository (replace the RID for another platform):
+Unpack the [release archive](https://github.com/VuDZ/RoslynMcpServer/releases) for your platform and keep the executable with its dependencies. The executable is `RoslynMCP/RoslynMcpServer.exe` on Windows and `RoslynMCP/RoslynMcpServer` on Linux and macOS. See the [README quick start](../README.md#quick-start) for download commands.
+
+To build from source, run this in the server repository and use the RID for your platform.
 
 ```bash
 dotnet publish src/RoslynMcpServer/RoslynMcpServer.csproj -c Release -r win-x64
@@ -92,9 +92,9 @@ In Cursor, use **Cursor Settings → Tools & MCP**, or create a project-level `.
 {
   "mcpServers": {
     "roslyn-mcp-server": {
-      "command": "REPO_ROOT",
+      "command": "C:/Tools/RoslynMCP/RoslynMcpServer.exe",
       "env": {
-        "ROSLYN_MCP_WORKSPACE": "LOCAL_ROOT/YourApp"
+        "ROSLYN_MCP_WORKSPACE": "C:/src/YourApp"
       }
     }
   }
@@ -121,13 +121,13 @@ If tools are missing, call `list_tool_groups`. If workspace loading fails, follo
 
 ### OpenCode installer
 
-After `dotnet publish`, the publish folder contains [`install2opencode.ps1`](../scripts/install2opencode.ps1) and [`AGENTS.md.sample`](../samples/AGENTS.md.sample) next to the host executable. On Linux, run the script with `pwsh`; bash does not execute it.
+The archive and the publish folder contain [`install2opencode.ps1`](../scripts/install2opencode.ps1) and [`AGENTS.md.sample`](../samples/AGENTS.md.sample) next to the executable. On Linux and macOS, run the script with `pwsh`.
 
 From the root of the **project you want to configure** (your application repo):
 
 ```powershell
-cd LOCAL_ROOT/YourApp
-& "REPO_ROOT/bin/Release/net11.0/win-x64/publish/install2opencode.ps1"
+Set-Location C:/src/YourApp
+& "C:/Tools/RoslynMCP/install2opencode.ps1"
 ```
 
 The script:
@@ -137,14 +137,18 @@ The script:
 
 **OpenCode MCP host timeout:** OpenCode’s default for MCP `tools/call` is about **60 seconds**. That is **not** the tool argument `timeoutSeconds` on `run_dotnet_test` / `run_dotnet_run`. Without raising the host timeout, long build/test calls fail with `McpError: MCP error -32001: Request timed out` (~60s) even if you pass `timeoutSeconds: 900`. Set `"timeout": 600000` (or higher) on the server entry — see [`opencode.json.sample`](../samples/opencode.json.sample). `install2opencode.ps1` writes this for you. If an older OpenCode build ignores per-server `timeout`, also try `"experimental": { "mcp_timeout": 600000 }` in `opencode.json`.
 
-Example server block:
+Example `opencode.json`
 
 ```json
-"roslyn-mcp-server": {
-  "type": "local",
-  "command": ["REPO_ROOT"],
-  "timeout": 600000,
-  "enabled": true
+{
+  "mcp": {
+    "roslyn-mcp-server": {
+      "type": "local",
+      "command": ["C:/Tools/RoslynMCP/RoslynMcpServer.exe"],
+      "timeout": 600000,
+      "enabled": true
+    }
+  }
 }
 ```
 
@@ -233,14 +237,6 @@ In `RoslynMcp.jsonc`, `require-solution` defaults to `false`. A direct `.csproj`
   "direct-project-guidance": "Open or build YourApp.sln so the solution settings apply."
 }
 ```
-
-## Agent tools by version
-
-Version history of agent-visible tools and behavior: [CHANGELOG.md](../CHANGELOG.md). Current server version: see `RoslynMcpServer.csproj`.
-
-Rapid TIA was introduced in **1.6.0**. `estimate_affected_tests` uses saved edits and compiled type dependencies to select VSTest projects and classes. With `run: true`, it builds the selected projects in order before running their tests in parallel. Use `maxParallelProjects: 1` to build and test each project in turn when projects share resources. See the [tool reference](tools.md) and [architecture](ARCHITECTURE.md#rapid-tia).
-
-In 1.5.9, name-based declaration search uses source-only lookup, preserving the exclusion of metadata-only results. Provenance replay reads newer compatible BuildHost binlogs and reports each file's format; any recoverable read error still rejects that file's provenance.
 
 ## Per-user data
 

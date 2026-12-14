@@ -4,7 +4,7 @@
 
 | Роль | Что это |
 |---|---|
-| **Reference** | Как система ведёт себя сейчас: [ARCHITECTURE.md](ARCHITECTURE.md), [setup.md](setup.md) и [tools.md](tools.md) (русские версии рядом), tool `[Description]`; корневой README — знакомство и быстрый старт |
+| **Reference** | [О проекте и быстрый старт](../README.ru.md), [подключение](setup.ru.md), [справочник инструментов](tools.ru.md), [архитектура](ARCHITECTURE.md) и tool `[Description]` |
 | **Active** | План, который ещё может менять код |
 | **Backlog** | Отложенная программа; исторические результаты сохранены, исполнение не продолжается автоматически |
 | **Contract** | Спека shipped-фичи, пока факты не полностью влиты в ARCHITECTURE |
