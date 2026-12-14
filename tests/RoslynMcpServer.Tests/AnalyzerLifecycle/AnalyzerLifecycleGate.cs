@@ -1,8 +1,8 @@
 namespace RoslynMcpServer.Tests.AnalyzerLifecycle;
 
 /// <summary>
-/// Local opt-in for the MSBuild lifecycle host tests. The CI job <c>lifecycle</c> sets the
-/// variable; no MCP tool does, so an agent cannot start the host through <c>run_specific_test</c>.
+/// Local opt-in for the MSBuild lifecycle host tests. The CI job sets the variable for its process.
+/// MCP test tools can opt in for a single run through the environment parameter.
 /// </summary>
 internal static class AnalyzerLifecycleGate
 {

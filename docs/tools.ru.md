@@ -352,6 +352,7 @@
 - `configuration: string? = null` — опционально `dotnet test -c` (например `Sit-Debug`). Если не задан — с `load_workspace`.
 - `platform: string? = null` — опционально `-p:Platform=`.
 - `binariesPath: string? = null` — каталог bin с `{AssemblyName}.dll`. Нужен loaded `.sln`/`.slnx` и `workspacePath` на `.csproj`. При `noBuild=false` сначала `dotnet build <sln> -t`, затем `dotnet test` по DLL. При `noBuild=true` DLL уже должна лежать в этом каталоге.
+- `environment: object? = null` — несекретные строковые значения для этого `dotnet test` и его потомков, включая запуск по DLL. Пример `{"ROSLYN_MCP_ANALYZER_LIFECYCLE":"1"}`. Встроенный флаг принимает `"0"` или `"1"`. Дополнительные имена разрешает [владелец сервера](setup.ru.md#логи). При неизвестном имени или недопустимом значении вызов завершается до сборки. При пропуске, `null` или `{}` действует обычное наследование. Параметр не меняет выбор SDK, предварительную сборку и следующие вызовы. Тесты могут вывести собственное окружение.
 - `includeFullOutput: bool = false` — полный Standard Output/Error упавшего теста до 100000 символов на поток. По умолчанию `false` — бюджет `maxOutputChars`.
 - `maxOutputChars: int = 0` — бюджет StdOut на один failed test. `0` = 2500 (голова 1600 + хвост 700), или 100000 при `includeFullOutput`. Потолок 100000. StdErr масштабируется.
 - `reportCursor: string? = null` — следующий фрагмент сохранённого вывода процесса. Новую сборку или тест не запускает.
@@ -377,6 +378,7 @@
 - `configuration: string? = null` — опционально `dotnet test -c` (как у `run_dotnet_test`).
 - `platform: string? = null` — опционально `-p:Platform=`.
 - `binariesPath: string? = null` — как у `run_dotnet_test`: каталог bin с `{AssemblyName}.dll`; loaded `.sln`/`.slnx` и `workspacePath` на `.csproj`. `noBuild=false` собирает через solution `-t`.
+- `environment: object? = null` — тот же набор строковых значений и те же разрешённые имена, что у `run_dotnet_test`.
 - `includeFullOutput: bool = false` — как у `run_dotnet_test`.
 - `maxOutputChars: int = 0` — как у `run_dotnet_test`.
 - `reportCursor: string? = null` — следующий фрагмент сохранённого вывода процесса. Новую сборку или тест не запускает.
@@ -403,6 +405,7 @@
 - `configuration: string? = null` — опционально `dotnet test -c`. Если не задан — с `load_workspace`.
 - `platform: string? = null` — опционально `-p:Platform=`.
 - `binariesPath: string? = null` — каталог bin с test DLL. Нужен loaded `.sln`/`.slnx` и `workspacePath` на `.csproj`. Запускает `{AssemblyName}.dll` из этого каталога. При `noBuild=false` сначала solution `-t`; при `noBuild=true` DLL уже должна существовать.
+- `environment: object? = null` — тот же набор строковых значений и те же разрешённые имена, что у `run_dotnet_test`.
 - `includeFullOutput: bool = false` — как у `run_dotnet_test`.
 - `maxOutputChars: int = 0` — как у `run_dotnet_test`.
 - `reportCursor: string? = null` — следующий фрагмент сохранённого вывода процесса. Новую сборку или тест не запускает.

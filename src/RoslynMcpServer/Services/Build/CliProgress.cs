@@ -72,15 +72,17 @@ internal static class CliProgressStep
         TimeSpan? timeout,
         ICliProgressReporter? progress,
         string stage,
-        int? lastExitCode = null)
+        int? lastExitCode = null,
+        TestRunEnvironment? testEnvironment = null)
     {
         ReportStarted(progress, stage, lastExitCode);
         return DotNetCliRunner.RunWithMetadataAsync(
             arguments,
             workingDirectory,
-            cancellationToken,
             timeout,
-            Watch(progress, stage, lastExitCode));
+            Watch(progress, stage, lastExitCode),
+            testEnvironment,
+            cancellationToken);
     }
 
     public static Task<DotNetCliRunner.SeparatedRunResult> RunSeparatedAsync(

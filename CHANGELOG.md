@@ -4,6 +4,8 @@ Tracks MCP tools relevant to [`AGENTS.md.sample`](AGENTS.md.sample) (copy into a
 
 ### Unreleased
 
+- `run_dotnet_test`, `run_specific_test` and `run_test_by_filter` accept an allowlisted `environment` object for a single test run. Set `ROSLYN_MCP_ANALYZER_LIFECYCLE` to `"1"` to opt in without restarting the server. The inbound RPC log hides the object.
+
 - `estimate_affected_tests` with `run=true` reads each project's outcome, totals and failures from VSTest TRX reports, like the other test tools. Console output is used only for diagnostics, and a cancelled project run is reported as cancelled.
 - Test reports keep failure details when a stack trace or message is longer than its excerpt limit; previously such a report was treated as unreadable. A failed test no longer adds a notice about an unconfirmed VSTest launch.
 - `rename_project` edits only the changed values in `.sln`, `.slnx` and project files, using the SDK solution model and MSBuild construction model to confirm each edit. It updates project entries in solution filters (`.slnf`) and refuses, before moving anything, when an imported MSBuild file such as `Directory.Build.targets` declares a `ProjectReference` to the renamed project.

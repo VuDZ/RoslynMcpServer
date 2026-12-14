@@ -245,6 +245,7 @@ Set-Location C:/src/YourApp
 - Включено логирование входящих JSON-RPC сообщений (`MCP_LOG_INCOMING_RPC`, `MCP_LOG_INCOMING_RPC_MAX_CHARS`).
 - **Ответы tools:** в лог пишется однострочная сводка и отдельные строки warning/error (без полного дублирования ответа MCP). `ROSLYN_MCP_LOG_TOOL_OUTPUT=full` — полный текст ответов tools.
 - Переменные: `ROSLYN_MCP_WORKSPACE` (корень репо для MSBuild/SDK), `ROSLYN_MCP_TOOL_PROFILE` (`full`/`lite`), `ROSLYN_MCP_TOOL_GROUPS` (`core`, `files`, `navigation`, `editing`, `decompile`, `nuget`, `project`, `runtime`, `operations`; см. **Профили инструментов**), `ROSLYN_MCP_LOG_TOOL_OUTPUT=full`, `ROSLYN_MCP_BUILDHOST_OPTIMIZATIONS=0` (загрузка без оптимизаций BuildHost сервера: ссылки раньше проекта, evaluation наперёд и общий кеш SDK resolution проекта; по умолчанию включены, побеждает `buildhost-optimizations` в `RoslynMcp.jsonc`), `ROSLYN_MCP_BUILDHOST_EVALUATE_AHEAD_WORKERS=<N>` (потоки evaluation наперёд, по умолчанию 4, `0` выключает только её).
+- `ROSLYN_MCP_TEST_ENVIRONMENT_ALLOWLIST` — дополнительные имена для параметра `environment` трёх инструментов запуска тестов. Задайте их в окружении процесса сервера через запятую, например `APP_TEST_MODE,APP_TEST_REGION`. Формат имён `[A-Za-z_][A-Za-z0-9_]*`, регистр важен, маски не поддерживаются. Разрешайте только несекретные настройки тестов, которыми может управлять любой клиент. Не включайте параметры загрузчика, SDK и поиска исполняемых файлов. Встроенный флаг `ROSLYN_MCP_ANALYZER_LIFECYCLE` доступен без настройки.
 
 ## Локальная статистика использования
 

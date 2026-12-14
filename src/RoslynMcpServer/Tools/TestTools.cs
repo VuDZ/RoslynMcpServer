@@ -17,10 +17,10 @@ namespace RoslynMcpServer.Tools;
 public sealed class TestTools
 {
     private const string IncludeFullOutputDescription =
-        "When true, include failed-test Standard Output/Error up to 100000 chars per stream. Default false uses maxOutputChars (2500 head+tail).";
+        "Include failed-test stdout/stderr up to 100000 chars per stream. Otherwise use maxOutputChars.";
 
     private const string MaxOutputCharsDescription =
-        "Per-failure Standard Output budget in characters. 0 = 2500 (head 1600 + tail 700). Capped at 100000. With includeFullOutput, 0 means the 100000 cap. StdErr scales with this.";
+        "Stdout chars per failure, max 100000. Zero uses 2500 (head/tail) or 100000 with includeFullOutput. Stderr scales too.";
 
     private const string DllRouteSentence =
         " With `binariesPath`, `buildPolicy` selects a solution-target build, then `dotnet test --no-build` on that DLL.";
@@ -32,10 +32,10 @@ public sealed class TestTools
         "Skip build. Omit skips only with explicit/inherited configuration. For DLLs, false=always and true=never. Use noBuild or buildPolicy.";
 
     private const string BuildPolicyDescription =
-        "`auto`, `always`, or `never`. Requires `binariesPath`. When both this and `noBuild` are omitted, the DLL route uses `auto`. `never` runs tests only if that build is current.";
+        "Requires binariesPath. auto (default), always, or never. never requires a current build. Omit noBuild.";
 
     private const string BinariesPathDescription =
-        "Directory containing AssemblyName.dll. Needs a loaded .sln/.slnx and a .csproj workspacePath. Pre-build uses the solution project target (`-t`), then tests that DLL with `--no-build`.";
+        "Directory containing AssemblyName.dll. Requires a loaded .sln/.slnx and a .csproj workspacePath.";
 
     /// <summary>Historical omit of <c>noBuild</c> on the non-DLL route: rebuild.</summary>
     private const bool DotNetTestOmitSkipsRebuild = false;
@@ -191,6 +191,8 @@ public sealed class TestTools
         string? reportCursor = null,
         [Description(BuildOutputReport.WarningsParameterDescription)]
         bool includeBuildWarnings = false,
+        [Description(TestRunEnvironment.Description)]
+        IReadOnlyDictionary<string, string>? environment = null,
         IProgress<ProgressNotificationValue>? progress = null,
         CancellationToken cancellationToken = default)
     {
@@ -212,6 +214,7 @@ public sealed class TestTools
             maxOutputChars,
             reportCursor,
             includeBuildWarnings,
+            environment,
             progress,
             cancellationToken);
     }
@@ -250,6 +253,8 @@ public sealed class TestTools
         string? reportCursor = null,
         [Description(BuildOutputReport.WarningsParameterDescription)]
         bool includeBuildWarnings = false,
+        [Description(TestRunEnvironment.Description)]
+        IReadOnlyDictionary<string, string>? environment = null,
         IProgress<ProgressNotificationValue>? progress = null,
         CancellationToken cancellationToken = default)
     {
@@ -309,6 +314,7 @@ public sealed class TestTools
                     maxOutputChars,
                     reportCursor: null,
                     includeBuildWarnings,
+                    environment,
                     progress,
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -361,6 +367,8 @@ public sealed class TestTools
         string? reportCursor = null,
         [Description(BuildOutputReport.WarningsParameterDescription)]
         bool includeBuildWarnings = false,
+        [Description(TestRunEnvironment.Description)]
+        IReadOnlyDictionary<string, string>? environment = null,
         IProgress<ProgressNotificationValue>? progress = null,
         CancellationToken cancellationToken = default)
     {
@@ -400,6 +408,7 @@ public sealed class TestTools
             maxOutputChars,
             reportCursor: null,
             includeBuildWarnings,
+            environment,
             progress,
             cancellationToken);
     }
@@ -546,6 +555,7 @@ public sealed class TestTools
         int maxOutputChars,
         string? reportCursor,
         bool includeBuildWarnings,
+        IReadOnlyDictionary<string, string>? environment,
         IProgress<ProgressNotificationValue>? progress,
         CancellationToken cancellationToken)
     {
@@ -558,6 +568,13 @@ public sealed class TestTools
                     toolName,
                     DiagnosticReportAttachment.FormatChunkResponse(chunk),
                     success: chunk.Ok);
+            }
+
+            var environmentError = TestRunEnvironment.Validate(
+                environment, Environment.GetEnvironmentVariable(TestRunEnvironment.AllowlistVariable), out var testEnvironment);
+            if (environmentError is not null)
+            {
+                return ToolTelemetry.TraceFailureAndReturn(toolName, environmentError);
             }
 
             var route = TestBuildRoute.Resolve(
@@ -631,6 +648,7 @@ public sealed class TestTools
                         includeFullOutput,
                         maxOutputChars,
                         includeBuildWarnings,
+                        testEnvironment,
                         progress,
                         cancellationToken)
                     .ConfigureAwait(false);
@@ -689,7 +707,7 @@ public sealed class TestTools
 
             TimeSpan? timeout = timeoutSeconds > 0 ? TimeSpan.FromSeconds(timeoutSeconds) : null;
             var cliProgress = McpToolProgressReporter.TryCreate(progress);
-            var runner = CliRunner(cliProgress);
+            var runner = CliRunner(cliProgress, testEnvironment);
             if (route.NoBuild && _cliRunner is null && WorkspaceInputPath.Classify(targetPath) != WorkspaceInputKind.Unknown)
             {
                 var started = Stopwatch.GetTimestamp();
@@ -734,7 +752,7 @@ public sealed class TestTools
                 {
                     CliProgressStep.ReportStarted(cliProgress, CliProgressStep.TestStage, previousExit);
                     return DotNetCliRunner.RunWithSdkAsync(dotnet, arguments, workDir, sdk, remaining,
-                        CliProgressStep.Watch(cliProgress, CliProgressStep.TestStage, previousExit), token);
+                        CliProgressStep.Watch(cliProgress, CliProgressStep.TestStage, previousExit), testEnvironment, token);
                 };
             }
 
@@ -885,6 +903,7 @@ public sealed class TestTools
         bool includeFullOutput,
         int maxOutputChars,
         bool includeBuildWarnings,
+        TestRunEnvironment? testEnvironment,
         IProgress<ProgressNotificationValue>? progress,
         CancellationToken cancellationToken)
     {
@@ -954,7 +973,7 @@ public sealed class TestTools
             _solutionManager.LoadedBuildArgs,
             resolved.AssemblyPath);
         var cliProgress = McpToolProgressReporter.TryCreate(progress);
-        var ensure = new TestDllEnsure(_solutionManager.SessionBuildState, CliRunner(cliProgress), cliProgress);
+        var ensure = new TestDllEnsure(_solutionManager.SessionBuildState, CliRunner(cliProgress, testEnvironment), cliProgress);
         var outcome = await ensure.ExecuteAsync(
                 new TestDllEnsureRequest
                 {
@@ -1009,7 +1028,7 @@ public sealed class TestTools
             text, output, DiagnosticReportAttachment.ClientResponseHasTruncatedExcerpt(text));
     }
 
-    private TestDllEnsure.Runner CliRunner(ICliProgressReporter? progress)
+    private TestDllEnsure.Runner CliRunner(ICliProgressReporter? progress, TestRunEnvironment? testEnvironment = null)
     {
         return (arguments, workingDirectory, timeout, previousExit, cancellationToken) =>
             RunCliAsync(
@@ -1021,6 +1040,7 @@ public sealed class TestTools
                     ? CliProgressStep.TestStage
                     : CliProgressStep.BuildStage,
                 progress,
+                testEnvironment,
                 cancellationToken);
     }
 
@@ -1031,6 +1051,7 @@ public sealed class TestTools
         int? previousExit,
         string stage,
         ICliProgressReporter? progress,
+        TestRunEnvironment? testEnvironment,
         CancellationToken cancellationToken)
     {
         if (_cliRunner is not null)
@@ -1045,7 +1066,8 @@ public sealed class TestTools
             timeout,
             progress,
             stage,
-            previousExit);
+            previousExit,
+            testEnvironment);
     }
 
     private string FormatDllOutcome(

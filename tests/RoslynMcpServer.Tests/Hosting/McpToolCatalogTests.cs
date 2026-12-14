@@ -524,22 +524,22 @@ public sealed class McpToolCatalogTests(ITestOutputHelper output)
         output.WriteLine($"lite+runtime={liteRuntime.Count}/{liteRuntime.Utf8Bytes}");
         output.WriteLine($"lite+operations={liteOperations.Count}/{liteOperations.Utf8Bytes}");
 
-        // The server info description includes the process path and server assembly identity.
-        AssertRecorded("full", 55, 47725, full);
-        AssertRecorded("lite", 16, 21260, lite);
-        AssertRecorded("lite+files", 24, 26326, liteFiles);
-        AssertRecorded("lite+editing", 24, 26530, liteEditing);
-        AssertRecorded("lite+decompile", 20, 24022, liteDecompile);
-        AssertRecorded("lite+nuget", 22, 24639, liteNuget);
-        AssertRecorded("lite+project", 19, 22780, liteProject);
-        AssertRecorded("lite+runtime", 19, 23998, liteRuntime);
-        AssertRecorded("lite+operations", 20, 23062, liteOperations);
+        // Includes the environment string map and compact descriptions shared by the three test tools.
+        AssertRecorded("full", 55, 47443, full);
+        AssertRecorded("lite", 16, 20978, lite);
+        AssertRecorded("lite+files", 24, 26044, liteFiles);
+        AssertRecorded("lite+editing", 24, 26248, liteEditing);
+        AssertRecorded("lite+decompile", 20, 23740, liteDecompile);
+        AssertRecorded("lite+nuget", 22, 24357, liteNuget);
+        AssertRecorded("lite+project", 19, 22498, liteProject);
+        AssertRecorded("lite+runtime", 19, 23716, liteRuntime);
+        AssertRecorded("lite+operations", 20, 22780, liteOperations);
 
         var enabled = MeasureSurface(
             new McpToolProfileOptions { Profile = "lite" },
             activation => activation.EnableGroup("files"));
-        AssertRecorded("lite+enable:files", 24, 26326, enabled);
-        Assert.Equal(26326, MeasureSurface(new McpToolProfileOptions { Profile = "lite", Groups = "files" }).Utf8Bytes);
+        AssertRecorded("lite+enable:files", 24, 26044, enabled);
+        Assert.Equal(26044, MeasureSurface(new McpToolProfileOptions { Profile = "lite", Groups = "files" }).Utf8Bytes);
     }
 
     private static void AssertRecorded(string label, int count, int bytes, (int Count, int Utf8Bytes) actual)
@@ -594,6 +594,27 @@ public sealed class McpToolCatalogTests(ITestOutputHelper output)
         Assert.False(parameter.GetProperty("default").GetBoolean());
         var required = schema.GetProperty("required").EnumerateArray().Select(p => p.GetString());
         Assert.DoesNotContain("includeBuildWarnings", required);
+    }
+
+    [Theory]
+    [InlineData("run_dotnet_test")]
+    [InlineData("run_specific_test")]
+    [InlineData("run_test_by_filter")]
+    public void Test_environment_is_an_optional_string_map(string name)
+    {
+        using var host = BuildHost(new McpToolProfileOptions { Profile = "full" });
+        var tool = host.Services.GetServices<McpServerTool>().Single(t => t.ProtocolTool.Name == name);
+        var schema = tool.ProtocolTool.InputSchema;
+        var parameter = schema.GetProperty("properties").GetProperty("environment");
+
+        Assert.Contains("object", parameter.GetProperty("type").ToString(), StringComparison.Ordinal);
+        var valueType = parameter.GetProperty("additionalProperties").GetProperty("type");
+        var types = valueType.ValueKind == JsonValueKind.Array
+            ? valueType.EnumerateArray().Select(t => t.GetString()).ToArray()
+            : [valueType.GetString()];
+        Assert.Contains("string", types);
+        Assert.All(types, t => Assert.True(t is "string" or "null"));
+        Assert.DoesNotContain("environment", schema.GetProperty("required").EnumerateArray().Select(p => p.GetString()));
     }
 
     [Fact]

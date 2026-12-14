@@ -100,7 +100,7 @@ public static class McpInboundProtocolLogger
         }
     }
 
-    private static string FormatParams(JsonNode? paramsNode, int maxChars)
+    internal static string FormatParams(JsonNode? paramsNode, int maxChars)
     {
         if (paramsNode is null)
         {
@@ -110,11 +110,13 @@ public static class McpInboundProtocolLogger
         string text;
         try
         {
-            text = paramsNode.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
+            // Logging precedes validation. Redact even rejected overrides without changing the dispatched call.
+            var preview = RedactEnvironment(paramsNode);
+            text = preview.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
         }
         catch
         {
-            text = paramsNode.ToString();
+            return "(unavailable)";
         }
 
         if (maxChars != int.MaxValue && text.Length > maxChars)
@@ -123,5 +125,25 @@ public static class McpInboundProtocolLogger
         }
 
         return text;
+    }
+
+    private static JsonNode RedactEnvironment(JsonNode parameters)
+    {
+        if (parameters is not JsonObject fields || fields["arguments"] is not JsonObject arguments)
+        {
+            return parameters;
+        }
+
+        JsonNode? preview = null;
+        foreach (var entry in arguments)
+        {
+            if (string.Equals(entry.Key, "environment", StringComparison.OrdinalIgnoreCase))
+            {
+                preview ??= parameters.DeepClone();
+                preview["arguments"]![entry.Key] = "[redacted]";
+            }
+        }
+
+        return preview ?? parameters;
     }
 }

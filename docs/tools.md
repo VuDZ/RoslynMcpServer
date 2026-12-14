@@ -361,6 +361,7 @@ Escalation: minimal build → resolved SDK restore → restore (detailed if empt
 - `configuration: string? = null` — optional `dotnet test -c` (e.g. `Sit-Debug`). Omit to inherit `load_workspace` (use the same value as `run_dotnet_build` when `noBuild=true`).
 - `platform: string? = null` — optional `-p:Platform=`. Omit to inherit `load_workspace`.
 - `binariesPath: string? = null` — optional bin directory containing `{AssemblyName}.dll`. Requires a loaded `.sln`/`.slnx` and a `.csproj` `workspacePath`. When `noBuild=false`, builds that project via the loaded solution `-t` first, then `dotnet test` on the DLL. When `noBuild=true`, the DLL must already exist in that directory.
+- `environment: object? = null` — non-secret string overrides for this `dotnet test` and its children, including DLL runs. Example: `{"ROSLYN_MCP_ANALYZER_LIFECYCLE":"1"}`. The built-in flag accepts `"0"` or `"1"`. The operator can allow additional exact names through [server settings](setup.md#logs). Unknown names or invalid values stop the request before the build. Omit the object or pass `null` or `{}` to inherit the process environment. The overrides never affect SDK selection, the pre-test build, or later calls. Tests can print their own environment.
 - `includeFullOutput: bool = false` — when `true`, include failed-test Standard Output/Error up to 100000 chars per stream. Default `false` uses `maxOutputChars`.
 - `maxOutputChars: int = 0` — per-failure Standard Output budget. `0` = 2500 (head 1600 + tail 700), or 100000 when `includeFullOutput` is true. Capped at 100000. StdErr scales with this.
 - `reportCursor: string? = null` — next chunk of retained process output. Does not start a new build or test.
@@ -386,6 +387,7 @@ Escalation: minimal build → resolved SDK restore → restore (detailed if empt
 - `configuration: string? = null` — optional `dotnet test -c` (same as `run_dotnet_test`).
 - `platform: string? = null` — optional `-p:Platform=`. Omit to inherit `load_workspace`.
 - `binariesPath: string? = null` — same as `run_dotnet_test`: bin directory with `{AssemblyName}.dll`; loaded `.sln`/`.slnx` plus `.csproj` `workspacePath`. `noBuild=false` builds via the solution `-t` first.
+- `environment: object? = null` — the same per-run string map and allowlist as `run_dotnet_test`.
 - `includeFullOutput: bool = false` — same as `run_dotnet_test`.
 - `maxOutputChars: int = 0` — same as `run_dotnet_test`.
 - `reportCursor: string? = null` — next chunk of retained process output. Does not start a new build or test.
@@ -412,6 +414,7 @@ At least one of `className` or `methodName` is required. The tool builds a VSTes
 - `configuration: string? = null` — optional `dotnet test -c`. Omit to inherit `load_workspace`.
 - `platform: string? = null` — optional `-p:Platform=`. Omit to inherit `load_workspace`.
 - `binariesPath: string? = null` — optional bin directory containing the test DLL. Requires a loaded `.sln`/`.slnx` and a `.csproj` `workspacePath`. Runs `{AssemblyName}.dll` from that directory. When `noBuild=false`, builds the project via the loaded solution `-t` first; when `noBuild=true`, the DLL must already exist.
+- `environment: object? = null` — the same per-run string map and allowlist as `run_dotnet_test`.
 - `includeFullOutput: bool = false` — same as `run_dotnet_test`.
 - `maxOutputChars: int = 0` — same as `run_dotnet_test`.
 - `reportCursor: string? = null` — next chunk of retained process output. Does not start a new build or test.

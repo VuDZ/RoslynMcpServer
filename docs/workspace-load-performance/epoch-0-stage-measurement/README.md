@@ -121,8 +121,10 @@ Task-07 дала 1,84× при N=4, no-go только по эквивалент
 - После production C# — весь SourceStructure, Release build, полный
   `Category!=AnalyzerLifecycle`. Task-01 и task-02 трогают путь load/prepare
   и provenance replay, поэтому дополнительно AnalyzerLifecycle с
-  `ROSLYN_MCP_ANALYZER_LIFECYCLE=1`. MCP-раннеры эту переменную не задают;
-  используется раннер, который может её задать, и это фиксируется в отчёте.
+  `ROSLYN_MCP_ANALYZER_LIFECYCLE=1`. В `run_test_by_filter` передать
+  `"environment": {"ROSLYN_MCP_ANALYZER_LIFECYCLE": "1"}` ([пример](../../test-runner-selection/task-01-test-environment-med.md#контракт)).
+  Если подключённая сборка MCP ещё не поддерживает `environment`, использовать раннер,
+  который может задать переменную. Способ запуска зафиксировать в отчёте.
 - Каждое изменение кода — patch bump и строка в `CHANGELOG.md`
   (формат лога видят агенты через `read_log_tail`).
 

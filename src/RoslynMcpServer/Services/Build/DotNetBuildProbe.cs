@@ -79,7 +79,7 @@ public static class DotNetBuildProbe
                 ? null
                 : new CliProgressWatch(progress, label) { LastExitCode = completedStepExit };
             var run = await DotNetCliRunner.RunWithSdkAsync(
-                    dotnet, arguments, workingDirectory, pin, timeout, watch, cancellationToken)
+                    dotnet, arguments, workingDirectory, pin, timeout, watch, testEnvironment: null, cancellationToken)
                 .ConfigureAwait(false);
             completedStepExit = run.ExitCode;
             lastExitCode = run.ExitCode;

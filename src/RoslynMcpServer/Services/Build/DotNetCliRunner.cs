@@ -97,7 +97,7 @@ public static class DotNetCliRunner
                 TimedOut: true, ExceptionType: null);
         }
 
-        var run = await RunCommandAsync(dotnet, arguments, workDir, sdk, deadline, cancellationToken)
+        var run = await RunCommandAsync(dotnet, arguments, workDir, sdk, deadline, testEnvironment: null, cancellationToken)
             .ConfigureAwait(false);
         var (stdout, stderr) = BoundedProcessOutput.ProtectCrossPipeSecrets(run.StdOut, run.StdErr);
         var runMetadata = BuildRunMetadata(dotnet, workDir, string.Join('\n', stdout.Text, stderr.Text), sdk);
@@ -114,12 +114,21 @@ public static class DotNetCliRunner
     /// heartbeats while the process is alive. Without a watch the behavior is byte-for-byte
     /// unchanged (no timer, no reporting).
     /// </summary>
-    public static async Task<RunResult> RunWithMetadataAsync(
+    public static Task<RunResult> RunWithMetadataAsync(
         string arguments,
         string? workingDirectory,
         CancellationToken cancellationToken,
         TimeSpan? timeout = null,
         CliProgressWatch? progress = null)
+        => RunWithMetadataAsync(arguments, workingDirectory, timeout, progress, testEnvironment: null, cancellationToken);
+
+    internal static async Task<RunResult> RunWithMetadataAsync(
+        string arguments,
+        string? workingDirectory,
+        TimeSpan? timeout,
+        CliProgressWatch? progress,
+        TestRunEnvironment? testEnvironment,
+        CancellationToken cancellationToken)
     {
         var deadline = CommandDeadline.Start(timeout);
         var workDir = string.IsNullOrWhiteSpace(workingDirectory)
@@ -135,7 +144,7 @@ public static class DotNetCliRunner
                 -1, string.Empty, metadata + Environment.NewLine + PreparationTimeoutMetadata, 0, 0, TimedOut: true);
         }
 
-        return await RunWithSdkAsync(dotnet, arguments, workDir, sdk, deadline, progress, cancellationToken)
+        return await RunWithSdkAsync(dotnet, arguments, workDir, sdk, deadline, progress, testEnvironment, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -161,8 +170,9 @@ public static class DotNetCliRunner
         DotNetSdkEnvironment.SdkPinInfo sdk,
         TimeSpan? timeout,
         CliProgressWatch? progress,
+        TestRunEnvironment? testEnvironment,
         CancellationToken cancellationToken)
-        => RunWithSdkAsync(dotnet, arguments, workingDirectory, sdk, CommandDeadline.Start(timeout), progress, cancellationToken);
+        => RunWithSdkAsync(dotnet, arguments, workingDirectory, sdk, CommandDeadline.Start(timeout), progress, testEnvironment, cancellationToken);
 
     private static async Task<RunResult> RunWithSdkAsync(
         string dotnet,
@@ -171,18 +181,19 @@ public static class DotNetCliRunner
         DotNetSdkEnvironment.SdkPinInfo sdk,
         CommandDeadline deadline,
         CliProgressWatch? progress,
+        TestRunEnvironment? testEnvironment,
         CancellationToken cancellationToken)
     {
         if (progress is null)
         {
-            return await RunCoreAsync(dotnet, arguments, workingDirectory, sdk, deadline, cancellationToken)
+            return await RunCoreAsync(dotnet, arguments, workingDirectory, sdk, deadline, testEnvironment, cancellationToken)
                 .ConfigureAwait(false);
         }
 
         var heartbeat = StartHeartbeat(progress, cancellationToken);
         try
         {
-            return await RunCoreAsync(dotnet, arguments, workingDirectory, sdk, deadline, cancellationToken)
+            return await RunCoreAsync(dotnet, arguments, workingDirectory, sdk, deadline, testEnvironment, cancellationToken)
                 .ConfigureAwait(false);
         }
         finally
@@ -197,9 +208,10 @@ public static class DotNetCliRunner
         string workDir,
         DotNetSdkEnvironment.SdkPinInfo sdk,
         CommandDeadline deadline,
+        TestRunEnvironment? testEnvironment,
         CancellationToken cancellationToken)
     {
-        var run = await RunCommandAsync(dotnet, arguments, workDir, sdk, deadline, cancellationToken)
+        var run = await RunCommandAsync(dotnet, arguments, workDir, sdk, deadline, testEnvironment, cancellationToken)
             .ConfigureAwait(false);
         run.Failure?.Throw();
         var (stdout, stderr) = BoundedProcessOutput.ProtectCrossPipeSecrets(run.StdOut, run.StdErr);
@@ -225,10 +237,11 @@ public static class DotNetCliRunner
         string workDir,
         DotNetSdkEnvironment.SdkPinInfo sdk,
         CommandDeadline deadline,
+        TestRunEnvironment? testEnvironment,
         CancellationToken cancellationToken)
     {
         var started = Stopwatch.GetTimestamp();
-        var psi = CreateProcessStartInfo(dotnet, arguments, workDir, sdk);
+        var psi = CreateProcessStartInfo(dotnet, arguments, workDir, sdk, testEnvironment);
         cancellationToken.ThrowIfCancellationRequested();
         if (deadline.Remaining == TimeSpan.Zero)
         {
@@ -392,7 +405,8 @@ public static class DotNetCliRunner
         string dotnet,
         string arguments,
         string workDir,
-        DotNetSdkEnvironment.SdkPinInfo? sdk = null)
+        DotNetSdkEnvironment.SdkPinInfo? sdk = null,
+        TestRunEnvironment? testEnvironment = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -412,6 +426,7 @@ public static class DotNetCliRunner
         psi.Environment["MSBUILDDISABLENODEREUSE"] = "1";
         // Parsers are English-only; a ru-RU machine otherwise prints "Пройдено!" instead of "Passed!".
         psi.Environment["DOTNET_CLI_UI_LANGUAGE"] = "en-US";
+        testEnvironment?.ApplyTo(psi);
         return psi;
     }
 
