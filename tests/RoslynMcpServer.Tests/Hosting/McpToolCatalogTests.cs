@@ -524,22 +524,22 @@ public sealed class McpToolCatalogTests(ITestOutputHelper output)
         output.WriteLine($"lite+runtime={liteRuntime.Count}/{liteRuntime.Utf8Bytes}");
         output.WriteLine($"lite+operations={liteOperations.Count}/{liteOperations.Utf8Bytes}");
 
-        // Includes the environment string map and compact descriptions shared by the three test tools.
-        AssertRecorded("full", 55, 47443, full);
-        AssertRecorded("lite", 16, 20978, lite);
-        AssertRecorded("lite+files", 24, 26044, liteFiles);
-        AssertRecorded("lite+editing", 24, 26248, liteEditing);
-        AssertRecorded("lite+decompile", 20, 23740, liteDecompile);
-        AssertRecorded("lite+nuget", 22, 24357, liteNuget);
-        AssertRecorded("lite+project", 19, 22498, liteProject);
-        AssertRecorded("lite+runtime", 19, 23716, liteRuntime);
-        AssertRecorded("lite+operations", 20, 22780, liteOperations);
+        // Includes symbolKind, declarationLine and includeTests in the public schemas.
+        AssertRecorded("full", 55, 48018, full);
+        AssertRecorded("lite", 16, 21204, lite);
+        AssertRecorded("lite+files", 24, 26619, liteFiles);
+        AssertRecorded("lite+editing", 24, 26474, liteEditing);
+        AssertRecorded("lite+decompile", 20, 23966, liteDecompile);
+        AssertRecorded("lite+nuget", 22, 24583, liteNuget);
+        AssertRecorded("lite+project", 19, 22724, liteProject);
+        AssertRecorded("lite+runtime", 19, 23942, liteRuntime);
+        AssertRecorded("lite+operations", 20, 23006, liteOperations);
 
         var enabled = MeasureSurface(
             new McpToolProfileOptions { Profile = "lite" },
             activation => activation.EnableGroup("files"));
-        AssertRecorded("lite+enable:files", 24, 26044, enabled);
-        Assert.Equal(26044, MeasureSurface(new McpToolProfileOptions { Profile = "lite", Groups = "files" }).Utf8Bytes);
+        AssertRecorded("lite+enable:files", 24, 26619, enabled);
+        Assert.Equal(26619, MeasureSurface(new McpToolProfileOptions { Profile = "lite", Groups = "files" }).Utf8Bytes);
     }
 
     private static void AssertRecorded(string label, int count, int bytes, (int Count, int Utf8Bytes) actual)

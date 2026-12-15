@@ -18,7 +18,7 @@ public sealed class RoslynTools
     }
 
     [McpServerTool(Name = "get_file_content", Title = "Read source file")]
-    [Description("Reads a file from disk. Large files are truncated. Does not use the workspace.")]
+    [Description("Reads a file from disk. Truncated previews start with the actual line range and continuation. No workspace required.")]
     public async Task<string> GetFileContent(
         [Description("Path to the file to read.")]
         string filePath,
@@ -44,13 +44,19 @@ public sealed class RoslynTools
                 FileShare.Read,
                 bufferSize: 4_096,
                 options: FileOptions.Asynchronous | FileOptions.SequentialScan));
-            var (content, isTruncated) = await FileContentPreview.ReadAsync(reader, cancellationToken)
-                .ConfigureAwait(false);
-            if (isTruncated)
+            var preview = await FileContentPreview.ReadAsync(reader, cancellationToken).ConfigureAwait(false);
+            var content = preview.Content;
+            if (preview.IsTruncated)
             {
-                content += $"{Environment.NewLine}{Environment.NewLine}[!] File content truncated at the preview limit "
-                           + $"({FileContentPreview.CharacterLimit} characters or {FileContentPreview.LineLimit} lines). "
-                           + "Use `read_file_range` for a range of lines or a local editor for part of a long line.";
+                // Clients can clip the end of the response, so put the range and restart line first.
+                var continuation = preview switch
+                {
+                    { OnlyFinalLineBreakOmitted: true } => ". Only the final line break was omitted.",
+                    { IsPartialLine: true } => $" (last line partial). Use `read_file_range` with `startLine={preview.LastLine}` or a local editor for a long line.",
+                    _ => $". Continue with `read_file_range` at `startLine={preview.LastLine + 1}`.",
+                };
+                content = $"[!] File content truncated. Showing lines 1-{preview.LastLine}{continuation}"
+                    + Environment.NewLine + Environment.NewLine + content;
             }
 
             return ToolTelemetry.TraceAndReturn(nameof(GetFileContent), content);

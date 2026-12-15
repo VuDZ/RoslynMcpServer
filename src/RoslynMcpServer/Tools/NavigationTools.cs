@@ -288,7 +288,7 @@ public sealed class NavigationTools
     [Description(
         "Declarations; requires load_workspace. No filePath: solution-wide name. "
         + "filePath: unique declaration or line position; name optional with line+column. "
-        + "All source locations, including partials, show column+FQN. "
+        + "Linked declarations share one entry with kind, projects, column and FQN. "
         + "Optional preview/maxResults/overflowCursor (default 50 or ROSLYN_MCP_MAX_RESULTS; cap 1–500).")]
     public async Task<string> FindSymbolDefinition(
         [Description("Name. Optional with filePath+line+column. Solution-wide case-insensitive; file without line ordinal; +line auto-column.")]
@@ -305,6 +305,7 @@ public sealed class NavigationTools
         bool? preview = null,
         [Description("Next in-memory overflow chunk; no new search.")]
         string? overflowCursor = null,
+        [Description("Solution-wide only: type, method, property, field or event.")] string? symbolKind = null,
         CancellationToken cancellationToken = default)
     {
         const string toolName = nameof(FindSymbolDefinition);
@@ -332,6 +333,22 @@ public sealed class NavigationTools
                 _solutionManager.FileSettings.MaxResults);
             var resolvedPreview = NavigationListingHelper.ResolvePreview(preview, _solutionManager.FileSettings.Preview);
             var hasFilePath = !string.IsNullOrWhiteSpace(filePath);
+
+            SymbolKind? requestedKind = symbolKind?.Trim().ToLowerInvariant() switch
+            {
+                "type" => SymbolKind.NamedType,
+                "method" => SymbolKind.Method,
+                "property" => SymbolKind.Property,
+                "field" => SymbolKind.Field,
+                "event" => SymbolKind.Event,
+                _ => null,
+            };
+            if (symbolKind is not null && (requestedKind is null || hasFilePath))
+            {
+                return ToolTelemetry.TraceFailureAndReturn(
+                    toolName,
+                    "Error: `symbolKind` requires a solution-wide name without `filePath`. Use type, method, property, field or event.");
+            }
 
             if (line is not null && !hasFilePath)
             {
@@ -452,49 +469,43 @@ public sealed class NavigationTools
                         _solutionManager.WithDiskSyncNotes(resolveError));
                 }
 
-                symbols = declarations.ToList();
+                symbols = declarations.Where(s => requestedKind is null || s.Kind == requestedKind).ToList();
                 if (symbols.Count == 0)
                 {
+                    var kind = symbolKind?.Trim() ?? "type or member";
                     return ToolTelemetry.TraceAndReturn(
                         nameof(FindSymbolDefinition),
                         _solutionManager.WithDiskSyncNotes(
-                            $"Symbol `{trimmedName}` was not found in the current solution (no matching type or member declarations)."));
+                            $"Symbol `{trimmedName}` was not found in the current solution (no matching {kind} declarations)."));
                 }
             }
 
             var locationLines = new List<string>();
             var textByDocument = resolvedPreview ? new Dictionary<DocumentId, SourceText>() : null;
-            foreach (var symbol in symbols)
+            foreach (var (symbol, location, projects) in DefinitionLocationFormatter.GroupLocations(solution, symbols))
             {
-                var sourceLocations = symbol.Locations
-                    .Where(l => l.IsInSource && l.SourceTree?.FilePath is not null)
-                    .ToList();
-                if (sourceLocations.Count == 0)
+                if (location is null)
                 {
-                    // Trailing blank keeps the same visual gap AppendLocation used between entries.
                     locationLines.Add(DefinitionLocationFormatter.FormatNoSourceLocations(symbol) + "\n");
                     continue;
                 }
 
-                foreach (var location in sourceLocations)
+                string? previewLine = null;
+                if (textByDocument is not null)
                 {
-                    string? previewLine = null;
-                    if (resolvedPreview && textByDocument is not null)
+                    previewLine = await GetSourceLineAtAsync(solution, location, textByDocument, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (string.IsNullOrEmpty(previewLine))
                     {
-                        previewLine = await GetSourceLineAtAsync(solution, location, textByDocument, cancellationToken)
-                            .ConfigureAwait(false);
-                        if (string.IsNullOrEmpty(previewLine))
-                        {
-                            previewLine = "(source line unavailable)";
-                        }
+                        previewLine = "(source line unavailable)";
                     }
-
-                    locationLines.Add(DefinitionLocationFormatter.FormatLocation(symbol, location, previewLine) + "\n");
                 }
+
+                locationLines.Add(DefinitionLocationFormatter.FormatLocation(symbol, location, previewLine, projects) + "\n");
             }
 
             var sb = new StringBuilder();
-            sb.AppendLine($"Found {symbols.Count} declaration symbol(s) matching `{trimmedName}`:");
+            sb.AppendLine($"Found {symbols.Count} declaration symbol(s) matching `{trimmedName}` across {locationLines.Count} location(s):");
             sb.AppendLine();
             NavigationListingHelper.AppendCappedLines(sb, locationLines, resolvedMax, "location(s)");
 

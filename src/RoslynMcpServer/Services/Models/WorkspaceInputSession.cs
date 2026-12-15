@@ -270,7 +270,10 @@ internal sealed class WorkspaceInputSession
         }
     }
 
-    public void RecordDiskEvent(DiskEventDecision decision, bool recoverableSourceAbsence = false)
+    public void RecordDiskEvent(
+        DiskEventDecision decision,
+        bool recoverableSourceAbsence = false,
+        WatcherChangeTypes changeType = WatcherChangeTypes.Changed)
     {
         ArgumentNullException.ThrowIfNull(decision);
         lock (_gate)
@@ -286,7 +289,7 @@ internal sealed class WorkspaceInputSession
                 {
                     if (!_compositionPaths.Contains(decision.CanonicalPath, InputPathCanon.Comparer))
                     {
-                        _recoverableSourceAbsences.Add(decision.CanonicalPath, MembershipRevision);
+                        _recoverableSourceAbsences.Add(decision.CanonicalPath, (MembershipRevision, changeType));
                     }
                 }
                 else
@@ -333,8 +336,41 @@ internal sealed class WorkspaceInputSession
         }
     }
 
+    // A disk sync sees missing files in both cases. Prefer the directory event that forced the
+    // refresh over any vanished descendant. Otherwise keep the event for a confirmed source absence.
+    public (string Path, WatcherChangeTypes Event)? GetSyncMembershipCause(
+        bool refreshAll,
+        IReadOnlyList<string> unrepresentable)
+    {
+        lock (_gate)
+        {
+            if (refreshAll && _directoryRenamePaths.Count > 0)
+            {
+                return (_directoryRenamePaths[0], WatcherChangeTypes.Renamed);
+            }
+
+            return FirstSourceAbsence(unrepresentable);
+        }
+    }
+
+    public (string Path, WatcherChangeTypes Event)? GetPendingMembershipCause()
+    {
+        lock (_gate)
+        {
+            foreach (var (path, change) in _deferredCompositionChanges)
+            {
+                return (path, change.Event);
+            }
+
+            return FirstSourceAbsence(confirmed: null);
+        }
+    }
+
     /// <summary>Records unindexed activity until reconciliation can distinguish a replacement from membership.</summary>
-    public void DeferCompositionChange(string canonicalPath, string? replacementPath = null)
+    public void DeferCompositionChange(
+        string canonicalPath,
+        WatcherChangeTypes changeType,
+        string? replacementPath = null)
     {
         lock (_gate)
         {
@@ -343,16 +379,20 @@ internal sealed class WorkspaceInputSession
                 return;
             }
 
-            if (replacementPath is not null || !_deferredCompositionChanges.ContainsKey(canonicalPath))
+            if (!_deferredCompositionChanges.TryGetValue(canonicalPath, out var first))
             {
-                _deferredCompositionChanges[canonicalPath] = replacementPath;
+                _deferredCompositionChanges[canonicalPath] = (replacementPath, changeType);
+            }
+            else if (replacementPath is not null)
+            {
+                _deferredCompositionChanges[canonicalPath] = (replacementPath, first.Event);
             }
             PathStateFor(canonicalPath, provisional: true).EventRevision++;
             Touch();
         }
     }
 
-    public KeyValuePair<string, string?>[] DrainDeferredCompositionChanges()
+    public KeyValuePair<string, (string? Replacement, WatcherChangeTypes Event)>[] DrainDeferredCompositionChanges()
     {
         lock (_gate)
         {
@@ -627,8 +667,8 @@ internal sealed class WorkspaceInputSession
             // Only settle that absence once this map and event revision still describe a file.
             // See docs/archive/readme-demo-defects/n01-investigation.md.
             var restoredSource = read.Bytes is not null
-                && _recoverableSourceAbsences.TryGetValue(canonical, out var membershipRevision)
-                && membershipRevision == MembershipRevision;
+                && _recoverableSourceAbsences.TryGetValue(canonical, out var absence)
+                && absence.Revision == MembershipRevision;
             if (restoredSource)
             {
                 _recoverableSourceAbsences.Remove(canonical);
@@ -718,6 +758,27 @@ internal sealed class WorkspaceInputSession
                 state.CommittedPayload = null;
             }
         }
+    }
+
+    // Dirty paths can be scanned in any order. Keep the original notification order before and
+    // after sync, ignoring absences that the scan did not confirm.
+    private (string Path, WatcherChangeTypes Event)? FirstSourceAbsence(IReadOnlyList<string>? confirmed)
+    {
+        if (_recoverableSourceAbsences.Count == 0)
+        {
+            return null;
+        }
+
+        var missing = confirmed?.ToHashSet(InputPathCanon.Comparer);
+        foreach (var path in _compositionPaths)
+        {
+            if ((missing is null || missing.Contains(path)) && _recoverableSourceAbsences.TryGetValue(path, out var absence))
+            {
+                return (path, absence.Event);
+            }
+        }
+
+        return null;
     }
 
     private void ReplaceMapGaps(WorkspaceInputMap map, bool clearResolvedMembership = false)
@@ -1122,8 +1183,10 @@ internal sealed class WorkspaceInputSession
     private readonly List<InputPathNotice> _notices = new();
     private readonly List<string> _compositionPaths = new();
     private readonly List<string> _directoryRenamePaths = new();
-    private readonly Dictionary<string, string?> _deferredCompositionChanges = new(InputPathCanon.Comparer);
-    private readonly Dictionary<string, int> _recoverableSourceAbsences = new(InputPathCanon.Comparer);
+    private readonly Dictionary<string, (string? Replacement, WatcherChangeTypes Event)> _deferredCompositionChanges =
+        new(InputPathCanon.Comparer);
+    private readonly Dictionary<string, (int Revision, WatcherChangeTypes Event)> _recoverableSourceAbsences =
+        new(InputPathCanon.Comparer);
     private readonly Dictionary<ProjectId, int> _inputRevisions = new();
     private readonly Dictionary<string, PathState> _paths = new(InputPathCanon.Comparer);
 }

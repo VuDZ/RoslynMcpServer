@@ -158,6 +158,84 @@ public static class WorkspaceLoadDiagnosticsReporter
         return sb.ToString().TrimEnd();
     }
 
+    // Keep blocking diagnostics visible even when design-time warnings arrive first and fill the
+    // client's response window. See docs/field-feedback-2026-12/workspace.md (RF-001).
+    internal const int FailureReportLimit = 8_192;
+
+    internal static string FormatFailure(
+        string path,
+        int projectCount,
+        bool published,
+        IReadOnlyList<string> diagnostics,
+        string? guidance = null)
+    {
+        const int maxExamples = 4;
+        var available = published && projectCount > 0;
+        var failures = diagnostics.Where(WorkspaceDiagnosticFormatter.IsBlockingLoadFailure).ToList();
+        var warnings = diagnostics.Count - failures.Count;
+        var warningCount = warnings == 1 ? "1 warning" : $"{warnings} warnings";
+        var report = new StringBuilder();
+        report.AppendLine(available
+            ? "## Workspace Load Failed (incomplete graph, semantic queries available)"
+            : "## Workspace Load Failed (semantic workspace unavailable)");
+        report.AppendLine();
+        report.AppendLine($"- **Projects opened:** {projectCount}");
+        report.AppendLine($"- **Distinct diagnostics:** {failures.Count} blocking, {warningCount}");
+        if (available)
+        {
+            report.AppendLine("- Missing projects or references can make search and analysis incomplete.");
+        }
+        else if (projectCount == 0)
+        {
+            report.AppendLine("- Workspace loaded with zero projects.");
+        }
+
+        report.AppendLine($"- **Path:** `{Limit(path, 512)}`");
+        foreach (var failure in failures.Take(maxExamples))
+        {
+            report.AppendLine($"- {Limit(failure, 768)}");
+        }
+
+        var omitted = Math.Max(0, failures.Count - maxExamples);
+        if (omitted > 0 || warnings > 0)
+        {
+            report.AppendLine($"- **Details omitted:** {omitted} blocking, {warningCount}.");
+        }
+
+        report.AppendLine();
+        const string failureTitle = "## Workspace Load Failed ";
+        if (guidance?.StartsWith(failureTitle, StringComparison.Ordinal) == true)
+        {
+            guidance = "### Guidance " + guidance[failureTitle.Length..];
+        }
+
+        report.Append(guidance ?? MsBuildEnvironmentInfo.FormatMarkdownSection());
+        return Limit(report.ToString(), FailureReportLimit);
+    }
+
+    internal static string FormatException(string path, string message) =>
+        Limit(
+            $"## Workspace Load Failed\n\n- **Path:** `{Limit(path, 512)}`\n\n### Errors\n- {Limit(message, 4_096)}\n"
+                + MsBuildEnvironmentInfo.FormatMarkdownSection(),
+            FailureReportLimit);
+
+    private static string Limit(string text, int limit)
+    {
+        if (text.Length <= limit)
+        {
+            return text;
+        }
+
+        const string suffix = "… [truncated]";
+        var end = limit - suffix.Length;
+        if (char.IsHighSurrogate(text[end - 1]))
+        {
+            end--;
+        }
+
+        return text[..end] + suffix;
+    }
+
     private static string Classify(string formatted)
     {
         if (formatted.Contains("Warning (NuGet audit):", StringComparison.OrdinalIgnoreCase))

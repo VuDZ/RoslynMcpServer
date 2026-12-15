@@ -1,5 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
+using RoslynMcpServer.Tests.Testing;
 using RoslynMcpServer.Tools;
 using Xunit;
 
@@ -7,6 +8,108 @@ namespace RoslynMcpServer.Tests.Workspace;
 
 public sealed class WorkspaceDiskEventClassificationTests
 {
+    [Fact]
+    public async Task Stale_diagnostics_preserve_first_events_per_kind_until_reset()
+    {
+        using var fixture = MapFixture.Create();
+        var manager = fixture.Manager;
+        var session = fixture.Publish();
+        var note = Path.Combine(fixture.ProjectDirectory, "Notes.md");
+        File.WriteAllText(note, "Example document");
+        manager.NotifyDiskWatcherChange(session, Change(note, WatcherChangeTypes.Changed));
+        Assert.Contains("Membership check pending", manager.GetProjectGraphStaleDetails(), StringComparison.Ordinal);
+
+        manager.ReconcileInputEvents();
+        var hint = manager.GetProjectGraphStaleHint();
+        Assert.Contains("membership may have changed", hint, StringComparison.Ordinal);
+        Assert.DoesNotContain("`.cs`", hint, StringComparison.Ordinal);
+        Assert.Contains("get_mcp_server_info", hint, StringComparison.Ordinal);
+        Assert.DoesNotContain(note, hint, StringComparison.Ordinal);
+
+        manager.NotifyDiskWatcherChange(session, Change(fixture.ProjectFile, WatcherChangeTypes.Changed));
+        var details = manager.GetProjectGraphStaleDetails();
+        Assert.Contains($"load `{manager.LoadSessionId}`", details, StringComparison.Ordinal);
+        Assert.Contains($"Possible membership change: Changed `{note}`", details, StringComparison.Ordinal);
+        Assert.Contains($"Project graph: Changed `{fixture.ProjectFile}`", details, StringComparison.Ordinal);
+
+        manager.NotifyDiskWatcherChange(session, Change(fixture.OtherProject, WatcherChangeTypes.Created));
+        manager.NotifyDiskWatcherChange(session, Change(fixture.FreshPath, WatcherChangeTypes.Created));
+        Assert.Equal(details, manager.GetProjectGraphStaleDetails());
+
+        await manager.ClearWorkspaceAsync();
+        Assert.Null(manager.GetProjectGraphStaleDetails());
+        Assert.Null(manager.GetProjectGraphStaleHint());
+
+        var next = fixture.Publish();
+        manager.NotifyDiskWatcherChange(next, Change(fixture.OtherProject, WatcherChangeTypes.Created));
+        Assert.Contains(fixture.OtherProject, manager.GetProjectGraphStaleDetails(), StringComparison.Ordinal);
+        Assert.DoesNotContain(note, manager.GetProjectGraphStaleDetails(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Confirmed_absences_follow_notification_order_even_when_sync_scans_in_reverse()
+    {
+        using var fixture = MapFixture.Create();
+        var session = fixture.Publish();
+        var first = fixture.ProgramPath;
+        var second = fixture.ManualPath;
+        foreach (var path in new[] { first, second })
+        {
+            File.Delete(path);
+            fixture.Manager.NotifyDiskWatcherChange(session, Change(path, WatcherChangeTypes.Deleted));
+        }
+
+        Assert.Equal(first, session.GetPendingMembershipCause()?.Path);
+        Assert.Equal(first, session.GetSyncMembershipCause(refreshAll: false, [second, first])?.Path);
+        Assert.Equal(second, session.GetSyncMembershipCause(refreshAll: false, [second])?.Path);
+        Assert.Null(session.GetSyncMembershipCause(refreshAll: false, []));
+    }
+
+    [Fact]
+    public async Task Deleted_source_keeps_its_event_when_sync_confirms_the_absence()
+    {
+        await using var fixture = new BaselineLifecycleFixture();
+        var manager = fixture.Manager;
+        await fixture.LoadAsync();
+        manager.SilenceDiskWatchersForTests();
+        await manager.Baseline.CaptureTask;
+
+        File.Delete(fixture.FirstPath);
+        manager.NotifyDiskWatcherChange(manager.DiskWatcherSession!, Change(fixture.FirstPath, WatcherChangeTypes.Deleted));
+        var diagnostic = $"Deleted `{fixture.FirstPath}`";
+        Assert.Contains($"Membership check pending: {diagnostic}", manager.GetProjectGraphStaleDetails(), StringComparison.Ordinal);
+
+        await manager.GetPublishedSolutionAfterDiskSyncAsync();
+
+        Assert.Contains($"Possible membership change: {diagnostic}", manager.GetProjectGraphStaleDetails(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Directory_rename_explains_full_refresh_even_when_a_descendant_is_missing()
+    {
+        await using var fixture = new BaselineLifecycleFixture();
+        var before = Directory.CreateDirectory(Path.Combine(fixture.Root, "Before")).FullName;
+        var source = Path.Combine(before, "A.cs");
+        File.Move(fixture.FirstPath, source);
+        var project = await File.ReadAllTextAsync(fixture.ProjectPath);
+        await File.WriteAllTextAsync(fixture.ProjectPath, project.Replace("A.cs", "Before/A.cs", StringComparison.Ordinal));
+
+        var manager = fixture.Manager;
+        await fixture.LoadAsync();
+        manager.SilenceDiskWatchersForTests();
+        await manager.Baseline.CaptureTask;
+        Directory.Move(before, Path.Combine(fixture.Root, "After"));
+        manager.NotifyDiskWatcherRename(
+            manager.DiskWatcherSession!,
+            new RenamedEventArgs(WatcherChangeTypes.Renamed, fixture.Root, "After", "Before"));
+
+        await manager.GetPublishedSolutionAfterDiskSyncAsync();
+
+        var details = manager.GetProjectGraphStaleDetails();
+        Assert.Contains($"Possible membership change: Renamed `{before}`", details, StringComparison.Ordinal);
+        Assert.DoesNotContain(source, details, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task New_removed_deleted_and_renamed_sources_mark_composition_without_adding_a_document()
     {

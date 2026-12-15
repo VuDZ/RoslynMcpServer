@@ -136,14 +136,55 @@ public sealed class FileContentPreviewTests
             : string.Join("\r\n", Enumerable.Repeat("line", 100));
 
         var (reply, unsuccessful) = await ReadThroughToolAsync(source);
-
-        Assert.StartsWith(
-            $"{expectedPrefix}{Environment.NewLine}{Environment.NewLine}[!] File content truncated",
-            reply,
-            StringComparison.Ordinal);
+        var shown = singleLine ? "lines 1-1 (last line partial)" : "lines 1-100.";
+        var restart = singleLine ? "startLine=1`" : "startLine=101`";
+        Assert.StartsWith("[!] File content truncated.", reply, StringComparison.Ordinal);
+        Assert.Contains(shown, reply, StringComparison.Ordinal);
+        Assert.Contains(restart, reply, StringComparison.Ordinal);
+        Assert.EndsWith(Environment.NewLine + Environment.NewLine + expectedPrefix, reply, StringComparison.Ordinal);
         Assert.InRange(reply.Length, expectedPrefix.Length + 1, expectedPrefix.Length + 200);
         Assert.Contains("`read_file_range`", reply, StringComparison.Ordinal);
         Assert.False(unsuccessful);
+    }
+
+    [Theory]
+    [InlineData("\r\n", 31_999)]
+    [InlineData("\r\n", 31_998)]
+    [InlineData("\n", 32_000)]
+    [InlineData("\r", 31_999)]
+    public async Task Character_limit_at_a_line_break_resumes_on_the_next_line(string ending, int length)
+    {
+        var source = new string('x', length) + ending + "next line";
+        var (reply, _) = await ReadThroughToolAsync(source);
+
+        Assert.Contains("lines 1-1.", reply, StringComparison.Ordinal);
+        Assert.Contains("`startLine=2`", reply, StringComparison.Ordinal);
+        Assert.DoesNotContain("partial", reply, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("\n", 32_000)]
+    [InlineData("\r", 32_000)]
+    [InlineData("\r\n", 32_000)]
+    [InlineData("\r\n", 31_999)]
+    public async Task Final_line_break_past_the_budget_does_not_suggest_a_missing_line(string ending, int length)
+    {
+        var line = new string('x', length);
+        var (reply, _) = await ReadThroughToolAsync(line + ending);
+
+        Assert.Contains("lines 1-1. Only the final line break was omitted.", reply, StringComparison.Ordinal);
+        Assert.DoesNotContain("startLine", reply, StringComparison.Ordinal);
+        Assert.EndsWith(Environment.NewLine + Environment.NewLine + line, reply, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Character_limit_in_a_later_line_restarts_that_line()
+    {
+        var source = "first\r\nsecond\n" + new string('x', 32_000);
+        var (reply, _) = await ReadThroughToolAsync(source);
+
+        Assert.Contains("lines 1-3 (last line partial)", reply, StringComparison.Ordinal);
+        Assert.Contains("`startLine=3`", reply, StringComparison.Ordinal);
     }
 
     [Fact]

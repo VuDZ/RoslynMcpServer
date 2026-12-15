@@ -32,7 +32,7 @@ With `require-solution: true`, load a `.sln` or `.slnx`. With the default `false
 - `platform: string?` — optional MSBuild `Platform` (`Any CPU` → `AnyCPU`). Inherited by build/test as `-p:Platform=`.
 - `targetFramework: string?` — optional MSBuild `TargetFramework` (e.g. `net10.0`). Pass when the solution uses `TargetFrameworks` so design-time evaluation is an inner TFM with a `Compile` target. Not inherited by build/test.
 - `buildArgs: string?` — optional extra arguments appended to later `dotnet build` (probe and pre-test build). Omitted or whitespace keeps a value already loaded; it does not clear it. `reset_workspace` clears the session, including `buildArgs`. Do not include `-c`, `-p:Platform`, `-v`, or `--no-incremental`.
-- `briefOutput: bool = false` — when `true`, collapse successful-load MSBuild/NuGet warnings to category and code counts. Default `false` keeps full messages. Failures always print in full.
+- `briefOutput: bool = false` — set to `true` to group successful-load MSBuild/NuGet warnings by category and code. Failed loads bound diagnostic lists regardless of this flag. Check workspace availability and graph completeness even when project enumeration works.
 - `logProjectOutputDiagnostics: bool = false` — when `true`, logs one Information-level line per project (`OutputFilePath`, exists/last-write UTC, `CompilationOutputInfo.GeneratedFilesOutputDirectory`, exists) and one line per `AnalyzerReference` (`Display`, `FullPath`, exists/last-write UTC) to the MCP server log — not returned in this tool's response. Diagnostic-only aid for `Directory.Build.props` overriding `OutputPath` (e.g. into a shared `artifacts` folder) so an analyzer/generator project's `AnalyzerReference` ends up pointing at a stale or missing DLL. Read with `tail_tool_log` / `read_log_tail`.
 - `shadowCopyInSolutionAnalyzers: bool = false` — when `true`, rewrites only `AnalyzerReference`s whose complete load-session provenance exact-joins them to one loaded in-solution project; filename/`AssemblyName` similarity is not evidence. Same-name external, unconfirmed, or ambiguous references remain unchanged. An inaccessible original path is skipped (U-ARB-01 skip; `access_failure`; not missing; not rewritten) — see [the decision](archive/analyzer-shadow-copy-improvements/v2/u-arb-01-inaccessible-skip.md); rewrite/fail-closed remain alternatives if field evidence warrants a change. A missing, Failed, Incomplete, or other-session capture does not publish a semantic snapshot (the MSBuild graph may still open); cached `true` reuses that capture — call `reset_workspace` then `load_workspace`. A failed opt-in stays fail-closed across edit/flush/reconciliation: raw workspace may keep original refs for persistence, but they are not published or executed. Activation is session-sticky: after enablement, a same-key cached `false`/omitted call preserves the active overlay without preparation/refresh. The selected project must already have its resolved output on disk. Prepared generations are content-hashed (`v2-main-only`) and reused on document edit without recopying analyzer files. After rebuilding a generator with the same assembly identity, restart the MCP process — `reset_workspace` does not unload CLR assemblies. Private helper DLLs are refused (main-only). This response includes a short summary (`N rewritten` plus execution status, or an explicit semantic-unavailable note); per-reference detail goes to the MCP server log.
 
@@ -55,7 +55,7 @@ With `require-solution: true`, load a `.sln` or `.slnx`. With the default `false
 **Parameters:**
 - `filePath: string`
 
-The character limit counts UTF-16 code units. LF, CRLF, and CR delimit lines. A final line ending adds no line. If the line limit is exceeded first, the preview contains the first 100 lines. A truncated response includes a marker. Use `read_file_range` for a range of lines or a local editor for part of a long line.
+The character limit counts UTF-16 code units. LF, CRLF, and CR delimit lines. A final line ending adds no line. If the line limit is exceeded first, the preview contains the first 100 lines. A truncated response starts with the displayed range and the line to resume from. Use `read_file_range` for a range of lines or a local editor for part of a long line.
 </details>
 
 <details>
@@ -66,22 +66,24 @@ The character limit counts UTF-16 code units. LF, CRLF, and CR delimit lines. A 
 </details>
 
 <details>
-<summary><code>get_code_skeleton</code> — Parses `.cs` from disk and returns full-file syntax with bodies stripped (signatures + empty blocks); optional directory scan (max 20 files, skips <code>bin</code>/<code>obj</code>/<code>Test</code>/<code>Tests</code> path segments).</summary>
+<summary><code>get_code_skeleton</code> — Reads signatures with method bodies stripped from a file or directory on disk (up to 20 files).</summary>
 
 **Parameters:**
 - `path: string` — absolute path to one `.cs` file or a folder to scan recursively.
+- `includeTests: bool = false` — include `Test` and `Tests` directories in recursive searches. Directory scans always skip `bin` and `obj`. Direct file reads need no opt-in.
 
 **Note:** Does not require `load_workspace`. In `lite`, enable the `files` group (or use `full`) to see this tool. For a file already in the loaded solution, `get_class_skeleton` may still be preferable (workspace-consistent view).
 **Important:** This tool is file/folder-only (`path`). Do **not** pass `assemblyName` / `typeName`; for external/NuGet assemblies use `decompile_type` / `get_decompiled_class_skeleton`.
 </details>
 
 <details>
-<summary><code>get_method_body</code> — Returns the first matching method source from a disk <code>.cs</code> file. No overload selection.</summary>
+<summary><code>get_method_body</code> — Reads the selected method from a <code>.cs</code> file on disk.</summary>
 
 **Parameters:**
 - `filePath: string`
 - `className: string`
 - `methodName: string`
+- `declarationLine: int?` — 1-based line of the method identifier in its declaration. When several methods match, use the candidate list to select the overload.
 
 **Path resolution:** `filePath` may be absolute or workspace-relative. After `load_workspace`, `src/...` is resolved from the loaded `.sln`/`.slnx`/`.csproj` directory.
 </details>
@@ -183,6 +185,7 @@ Each compiler diagnostic includes severity, **line**, **column**, an ID such as 
 
 **Parameters:**
 - `symbolName: string?` — class, interface, struct, enum, or member identifier (e.g. `IRunCommand`); optional with exact `filePath`+`line`+`column`; otherwise required. Solution-wide search is case-insensitive; file without line is ordinal case-sensitive.
+- `symbolKind: string?` — restrict solution-wide lookup to `type`, `method`, `property`, `field` or `event`. A shared declaration can list several projects.
 - `filePath: string?` — optional; omit for solution-wide name search; without `line`, select the unique matching declaration in that file; required with `line` for positional go-to-definition
 - `line: int?` — optional 1-based line in `filePath` (usage or declaration)
 - `column: int?` — optional 1-based column; omit to auto-pick the unique matching identifier token on the line
@@ -565,13 +568,15 @@ Checkout discovery and status share a 180s deadline, with up to 3s for cleanup. 
 **Parameters:**
 - `pattern: string`
 - `directoryPath: string? = null`
-- `includeExtensions: string? = ".cs"` — comma/semicolon list (`.cs,.csproj,.json`), or `*` for all files.
+- `includeExtensions: string? = ".cs"` — accepts `cs`, `.cs`, `*.cs`, comma or semicolon lists, and `*` alone for all files. File names and arbitrary masks are rejected.
 - `useRegex: bool = false` — .NET regex for the managed walk; ripgrep (Rust) syntax when `useRipgrep` is true.
 - `caseSensitive: bool = false` — default case-insensitive; for leftover branding checks set `true`.
 - `maxResults: int? = null` — omit → 50, else `ROSLYN_MCP_MAX_RESULTS`, else `RoslynMcp.jsonc` `max-results`; an explicit argument wins
 - `maxScanSeconds: int = 20`
 - `useRipgrep: bool = false` — when true, runs `rg` only (no managed-walk fallback). Missing `rg` is an error only with this flag.
 - `ripgrepPath: string? = null` — full path to `rg`/`rg.exe`; used only with `useRipgrep=true` (else ignored). Omit to use `RoslynMcp.jsonc` `ripgrep-path` or PATH.
+
+Check the managed scan count and partial-result warnings. A read failure preserves earlier matches. A search that scanned zero files cannot establish that the text is absent.
 
 **Agent note:** if your client exposes a built-in **`grep`** tool, prefer that for ad-hoc text search (never shell-driven grep). Use this MCP tool when you need search inside the workspace from the Roslyn MCP process. Do not assume ripgrep is installed.
 </details>
@@ -663,6 +668,8 @@ Checkout discovery and status share a 180s deadline, with up to 3s for cleanup. 
 
 <details>
 <summary><code>get_mcp_server_info</code> — Process path, server assembly identity, tool count, logs, workspace state.</summary>
+
+When a workspace warning appears, check here for the reason and first recorded path, when available.
 
 **Parameters:** *(none)*
 

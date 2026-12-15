@@ -30,7 +30,7 @@
 - `platform: string?` — опционально MSBuild `Platform` (`Any CPU` → `AnyCPU`).
 - `targetFramework: string?` — опционально MSBuild `TargetFramework` (например `net10.0`). Нужен, когда в решении `TargetFrameworks` (inner TFM с target `Compile`). Build/test это не наследуют.
 - `buildArgs: string?` — опциональные extra-аргументы для последующих `dotnet build` (probe и пребилд тестов). Пропуск или пробелы не сбрасывают уже загруженное значение. `reset_workspace` сбрасывает сессию, включая `buildArgs`. Не класть `-c`, `-p:Platform`, `-v`, `--no-incremental`.
-- `briefOutput: bool = false` — `true` сворачивает предупреждения MSBuild/NuGet успешного load в счётчики категорий и кодов. По умолчанию полный дамп. Ошибки load всегда печатаются целиком.
+- `briefOutput: bool = false` — при `true` предупреждения MSBuild/NuGet успешной загрузки группируются по категории и коду. При ошибках размер списка диагностик ограничен независимо от флага. Проверьте доступность workspace и полноту графа, даже если список проектов доступен.
 - `logProjectOutputDiagnostics: bool = false` — диагностически пишет в MCP-лог resolved output и состояние `AnalyzerReference`; в ответ tool эти данные не попадают. Используйте для in-solution analyzer/generator проектов, если `Directory.Build.props` переопределяет `OutputPath`.
 - `shadowCopyInSolutionAnalyzers: bool = false` — заменяет только те `AnalyzerReference`, которые complete provenance snapshot текущей load-сессии exact-join-ит к одному загруженному in-solution проекту. Filename/`AssemblyName` не считаются evidence; external same-name, unconfirmed и ambiguous ссылки сохраняются без изменения. Недоступный original path — skip (U-ARB-01; `access_failure`; не missing; не rewrite); см. [решение](archive/analyzer-shadow-copy-improvements/v2/u-arb-01-inaccessible-skip.md). Rewrite/fail-closed остаются альтернативами, если полевые репозитории потребуют смены. Missing/Failed/Incomplete или чужой session capture не публикует semantic snapshot (MSBuild graph при этом может открыться); cached `true` переиспользует этот capture — нужны `reset_workspace` и повторный `load_workspace`. Неуспешный opt-in остаётся fail-closed после edit/flush/reconciliation: raw workspace может хранить original refs для persistence, но не публикует и не исполняет их. Активация session-sticky: после включения same-key cached `false`/omitted сохраняет активный overlay без preparation/refresh. Analyzer-проект должен быть предварительно собран. Поколения адресуются по содержимому и повторно применяются при edit без копирования analyzer-файлов. После пересборки генератора с той же assembly identity нужен **новый процесс MCP** (`reset_workspace` не выгружает CLR). Приватные helper DLL отклоняются (main-only). Краткая сводка возвращается в ответе, детали доступны через `tail_tool_log` / `read_log_tail`.
 
@@ -53,7 +53,7 @@
 **Параметры:**
 - `filePath: string`
 
-Лимит символов считается в кодовых единицах UTF-16. Границы строк определяются по LF, CRLF и CR. Конечный перевод строки не добавляет отдельную строку. Если первым превышен лимит строк, превью содержит первые 100 строк. Усечённый ответ помечается отдельно. Для диапазона строк используйте `read_file_range`, для части длинной строки — локальный редактор.
+Лимит символов считается в кодовых единицах UTF-16. Границы строк определяются по LF, CRLF и CR. Конечный перевод строки не добавляет отдельную строку. Если первым превышен лимит строк, превью содержит первые 100 строк. В начале усечённого ответа указан показанный диапазон и строка для продолжения чтения. Для диапазона строк используйте `read_file_range`, для части длинной строки — локальный редактор.
 </details>
 
 <details>
@@ -64,22 +64,24 @@
 </details>
 
 <details>
-<summary><code>get_code_skeleton</code> — Парсит `.cs` с диска и возвращает полный синтаксис файла с вырезанными телами (сигнатуры + пустые блоки); опционально каталог (до 20 файлов, пропуск сегментов пути <code>bin</code>/<code>obj</code>/<code>Test</code>/<code>Tests</code>).</summary>
+<summary><code>get_code_skeleton</code> — Показывает сигнатуры без тел методов для файла или каталога на диске (до 20 файлов).</summary>
 
 **Параметры:**
 - `path: string` — абсолютный путь к одному файлу `.cs` или к папке для рекурсивного обхода.
+- `includeTests: bool = false` — включает каталоги `Test` и `Tests` при рекурсивном обходе. `bin` и `obj` всегда исключаются из обхода. Для отдельного файла флаг не нужен.
 
 **Заметка:** `load_workspace` не требуется. В `lite` включите группу `files` (или используйте `full`), чтобы увидеть этот tool. Для файла из уже загруженного solution по-прежнему уместен `get_class_skeleton`.
 **Важно:** этот tool работает только с путём к файлу/папке (`path`). Не передавайте сюда `assemblyName` / `typeName`; для внешних/NuGet-сборок используйте `decompile_type` / `get_decompiled_class_skeleton`.
 </details>
 
 <details>
-<summary><code>get_method_body</code> — Возвращает исходник первого совпавшего метода из <code>.cs</code> на диске. Выбор перегрузки не делается.</summary>
+<summary><code>get_method_body</code> — Возвращает исходный код выбранного метода из файла <code>.cs</code> на диске.</summary>
 
 **Параметры:**
 - `filePath: string`
 - `className: string`
 - `methodName: string`
+- `declarationLine: int?` — номер строки с именем метода в объявлении, начиная с 1. При нескольких совпадениях уточните перегрузку по списку кандидатов.
 
 **Разрешение пути:** `filePath` может быть абсолютным или относительным к workspace. После `load_workspace` путь вида `src/...` считается от каталога загруженного `.sln`/`.slnx`/`.csproj`.
 </details>
@@ -181,6 +183,7 @@
 
 **Параметры:**
 - `symbolName: string?` — имя класса, интерфейса, struct, enum или члена (например `IRunCommand`); можно опустить с точными `filePath`+`line`+`column`; в остальных режимах обязательно. Поиск по solution без учёта регистра; файл без строки — с учётом регистра.
+- `symbolKind: string?` — фильтр поиска по всему решению. Принимает `type`, `method`, `property`, `field` или `event`. Для общего исходника одно объявление может перечислять несколько проектов.
 - `filePath: string?` — опционально; без него — поиск по имени по solution; без `line` — единственное совпавшее объявление в файле; обязателен вместе с `line` для позиционного go-to-definition
 - `line: int?` — опциональная 1-based строка в `filePath` (usage или объявление)
 - `column: int?` — опциональная 1-based колонка; без неё — единственный совпадающий identifier token на строке
@@ -552,13 +555,15 @@ Git определяет checkout по переданному файлу или 
 **Параметры:**
 - `pattern: string`
 - `directoryPath: string? = null`
-- `includeExtensions: string? = ".cs"` — список через запятую/`;` (`.cs,.csproj,.json`) или `*` для всех файлов.
+- `includeExtensions: string? = ".cs"` — допустимы `cs`, `.cs`, `*.cs`, списки через запятую или `;` и отдельное `*` для всех файлов. Имена файлов и произвольные маски отклоняются.
 - `useRegex: bool = false` — .NET regex для управляемого обхода; синтаксис ripgrep (Rust) при `useRipgrep: true`.
 - `caseSensitive: bool = false` — по умолчанию без учёта регистра; для leftover branding — `true`.
 - `maxResults: int? = null` — пропуск → 50, иначе `ROSLYN_MCP_MAX_RESULTS`, иначе `max-results` из `RoslynMcp.jsonc`; явный аргумент важнее
 - `maxScanSeconds: int = 20`
 - `useRipgrep: bool = false` — при `true` только `rg` (без fallback на управляемый обход). Отсутствие `rg` — ошибка только с этим флагом.
 - `ripgrepPath: string? = null` — полный путь к `rg`/`rg.exe`; учитывается только с `useRipgrep=true` (иначе игнорируется). Без аргумента — `ripgrep-path` из `RoslynMcp.jsonc` или PATH.
+
+При управляемом обходе проверяйте число просмотренных файлов и предупреждения о неполном поиске. Ошибки чтения отдельных файлов не отменяют уже найденные совпадения. Ноль просмотренных файлов ещё не доказывает отсутствие текста.
 
 **Для агента:** если в клиенте есть встроенный **`grep`**, для обычного текстового поиска предпочитай его (не grep из терминала). Этот MCP-tool — когда нужен поиск из процесса Roslyn MCP. Не предполагай, что ripgrep установлен.
 </details>
@@ -650,6 +655,8 @@ Git определяет checkout по переданному файлу или 
 
 <details>
 <summary><code>get_mcp_server_info</code> — Путь к exe, число tools, логи, состояние workspace.</summary>
+
+При предупреждении об устаревшем графе здесь можно проверить причину и путь первого зарегистрированного события, если они известны.
 
 **Параметры:** *(нет)*
 

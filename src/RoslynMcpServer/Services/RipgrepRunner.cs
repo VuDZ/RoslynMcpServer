@@ -334,7 +334,9 @@ internal static class RipgrepRunner
             foreach (var extension in extensions.OrderBy(static e => e, StringComparer.OrdinalIgnoreCase))
             {
                 var normalized = extension.StartsWith('.') ? extension : "." + extension;
-                sb.Append(" --glob ");
+                // Extension filters are deduplicated without regard to case. A case-sensitive glob
+                // for the retained .CS spelling would lose Example.cs even when the caller supplied both.
+                sb.Append(" --iglob ");
                 sb.Append(QuoteArgument("*" + normalized));
             }
         }

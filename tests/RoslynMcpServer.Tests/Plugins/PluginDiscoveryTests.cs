@@ -12,6 +12,7 @@ namespace RoslynMcpServer.Tests.Plugins;
 /// and <c>deps.json</c>; the host assemblies the reference versions are compared against are the ones
 /// loaded in this test process, so the expectations follow whatever the pinned packages provide.
 /// </summary>
+[Collection(ProcessCurrentDirectoryCollection.Name)]
 public sealed class PluginDiscoveryTests : IDisposable
 {
     private const string PluginId = "sample";

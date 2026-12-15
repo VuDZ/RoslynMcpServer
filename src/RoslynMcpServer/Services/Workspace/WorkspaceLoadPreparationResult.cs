@@ -9,4 +9,5 @@ namespace RoslynMcpServer.Services.Workspace;
 internal sealed record WorkspaceLoadPreparationResult(
     Solution Solution,
     IReadOnlyList<AnalyzerReferenceShadowCopier.RewriteResult> ShadowCopyResults,
-    ProjectListSnapshot PublishedProjectList);
+    ProjectListSnapshot PublishedProjectList,
+    IReadOnlyList<WorkspaceDiagnostic> Diagnostics);

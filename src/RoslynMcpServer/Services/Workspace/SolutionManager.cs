@@ -77,12 +77,12 @@ public sealed class SolutionManager
     // A plugin assembly does not see them; the public members above are its workspace API.
 
     /// <summary>True when the next <c>load_workspace</c> must skip the in-process graph cache.</summary>
-    internal bool ProjectGraphStale => _diskWatcherSession?.HasUnsettledComposition == true || _projectGraphStale;
+    internal bool ProjectGraphStale => ProjectGraphStaleFromComposition || ProjectGraphStaleFromGraphFile;
 
-    internal bool ProjectGraphStaleFromGraphFile => _projectGraphStaleFromGraphFile;
+    internal bool ProjectGraphStaleFromGraphFile => _staleEvidence.GraphChanged;
 
     internal bool ProjectGraphStaleFromComposition =>
-        _diskWatcherSession?.HasUnsettledComposition == true || _projectGraphStaleFromComposition;
+        _diskWatcherSession?.HasUnsettledComposition == true || _staleEvidence.MembershipChanged;
 
     /// <summary>True when the last <see cref="LoadAsync"/> reused the existing workspace graph (cached load).</summary>
     internal bool LastLoadWasCacheHit { get; private set; }
@@ -748,6 +748,9 @@ public sealed class SolutionManager
         }
     }
 
+    internal string? GetProjectGraphStaleDetails() =>
+        _staleEvidence.Describe(_diskWatcherSession?.GetPendingMembershipCause());
+
     internal void WriteTrackedText(string fullPath, string text, Encoding encoding)
     {
         var canonical = InputPathCanon.TryCanonicalize(fullPath) ?? fullPath;
@@ -757,8 +760,7 @@ public sealed class SolutionManager
     }
 
     /// <summary>
-    /// Hint when the project graph or compile membership may be stale. Source <c>.cs</c> of known documents is still synced;
-    /// membership and refs need <c>reset_workspace</c> + <c>load_workspace</c> unless the next load skips cache.
+    /// A stale graph skips the cache on the next load. Membership may change even for non-C# inputs.
     /// </summary>
     public string? GetProjectGraphStaleHint()
     {
@@ -769,20 +771,10 @@ public sealed class SolutionManager
             return null;
         }
 
-        if (graphFile && composition)
-        {
-            return ProjectGraphFileStaleHint
-                + Environment.NewLine
-                + Environment.NewLine
-                + ProjectGraphCompositionStaleHint;
-        }
-
-        if (composition)
-        {
-            return ProjectGraphCompositionStaleHint;
-        }
-
-        return ProjectGraphFileStaleHint;
+        var reason = graphFile && composition
+            ? ProjectGraphFileStaleHint + " Project membership may also have changed."
+            : graphFile ? ProjectGraphFileStaleHint : ProjectGraphCompositionStaleHint;
+        return reason + " See `get_mcp_server_info` for triggers. Call `load_workspace` to refresh.";
     }
 
     /// <summary>
@@ -791,6 +783,7 @@ public sealed class SolutionManager
     /// </summary>
     public void NoteUnrepresentableSourcePath(string filePath)
     {
+        var evidence = _staleEvidence;
         if (_workspace is null || string.IsNullOrWhiteSpace(filePath) || !WorkspaceDiskPathFilter.IsCSharpSource(filePath))
         {
             return;
@@ -806,7 +799,7 @@ public sealed class SolutionManager
             return;
         }
 
-        MarkProjectGraphStaleFromComposition();
+        evidence.NoteMembershipChange(fullPath, "Unrepresentable source");
         _logger.LogWarning("Unrepresentable source path (composition unknown): {Path}", fullPath);
     }
 
@@ -911,7 +904,7 @@ public sealed class SolutionManager
             _nonCSharpTexts.Clear();
             _missingOnDiskPaths.Clear();
             _refreshAllDocuments = false;
-            ClearProjectGraphStale();
+            _staleEvidence = new WorkspaceStaleEvidence(Guid.Empty);
             _workspace?.Dispose();
             _workspace = null;
             _usage?.ClearResidentWorkspace();
@@ -1136,7 +1129,11 @@ public sealed class SolutionManager
             {
                 configReadWait?.Dispose();
                 usageAttempt = null;
-                return new WorkspaceLoadPreparationResult(published, LastShadowCopyResults, CaptureProjectListUnderLock());
+                return new WorkspaceLoadPreparationResult(
+                    published,
+                    LastShadowCopyResults,
+                    CaptureProjectListUnderLock(),
+                    LastDiagnostics);
             }
 
             _workspaceLoadInProgress = true;
@@ -1371,7 +1368,7 @@ public sealed class SolutionManager
             }
         }
 
-        return new WorkspaceLoadPreparationResult(solution, shadowCopyResults, projectList);
+        return new WorkspaceLoadPreparationResult(solution, shadowCopyResults, projectList, LastDiagnostics);
     }
 
     private ProjectListSnapshot CaptureProjectListUnderLock() => new(
@@ -2005,7 +2002,7 @@ public sealed class SolutionManager
         _workspace?.CurrentSolution,
         _loadedProjectMetadata,
         _loadedPath,
-        MarkProjectGraphStaleFromGraphFile);
+        () => _staleEvidence.NoteGraphChange(fullPath, "Project encoding unresolved"));
 
     /// <summary>
     /// Must be called with <see cref="_workspaceLock"/> held.
@@ -2583,7 +2580,6 @@ public sealed class SolutionManager
         _nonCSharpTexts.Clear();
         _missingOnDiskPaths.Clear();
         _refreshAllDocuments = false;
-        ClearProjectGraphStale();
         ShadowCopyAnalyzersEnabled = false;
         ShadowCopyRootDirectory = null;
         AnalyzerShadowMapping = null;
@@ -2591,6 +2587,7 @@ public sealed class SolutionManager
         _lastPublishedWriteContext = null;
         LastWriteResult = null;
         LoadSessionId = Guid.NewGuid();
+        _staleEvidence = new WorkspaceStaleEvidence(LoadSessionId);
         LastRefreshStale = false;
         LastExecutionObservation = AnalyzerExecutionObservation.None;
         LastPublicationPlan = null;
@@ -2918,7 +2915,10 @@ public sealed class SolutionManager
 
         if (result.Unrepresentable.Count > 0 || refreshAll)
         {
-            MarkProjectGraphStaleFromComposition();
+            var cause = _diskWatcherSession?.GetSyncMembershipCause(refreshAll, result.Unrepresentable);
+            _staleEvidence.NoteMembershipChange(
+                cause?.Path ?? result.Unrepresentable.FirstOrDefault(),
+                cause?.Event.ToString() ?? (refreshAll ? "Full refresh" : "Unrepresentable source"));
             _logger.LogWarning(
                 "workspace_disk_sync composition unknown unrepresentable={Count} refreshAll={RefreshAll} paths={Paths}",
                 result.Unrepresentable.Count,
@@ -3198,7 +3198,7 @@ public sealed class SolutionManager
             if (map is not null && WorkspaceDiskEventClassifier.IsAtomicSaveToLoadedSource(e.OldFullPath, e.FullPath, map))
             {
                 // The destination write still invalidates an unfinished baseline. Only the scratch path is provisional.
-                session.DeferCompositionChange(e.OldFullPath, e.FullPath);
+                session.DeferCompositionChange(e.OldFullPath, WatcherChangeTypes.Renamed, e.FullPath);
                 newGraphPath = QueueDiskPath(session, e.FullPath, WatcherChangeTypes.Renamed);
                 return;
             }
@@ -3328,7 +3328,8 @@ public sealed class SolutionManager
         WatcherChangeTypes changeType,
         bool recordBaselineWrite = true,
         bool expandDeletedDescendants = true,
-        bool allowAtomicSaveDeferral = true)
+        bool allowAtomicSaveDeferral = true,
+        WatcherChangeTypes? deferredEvent = null)
     {
         if (string.IsNullOrWhiteSpace(rawPath))
         {
@@ -3417,7 +3418,7 @@ public sealed class SolutionManager
                 return null;
             }
 
-            return QueueDiskPathWithoutMap(session, fullPath, recordBaselineWrite);
+            return QueueDiskPathWithoutMap(session, fullPath, changeType, recordBaselineWrite);
         }
 
         if (WorkspaceDiskPathFilter.IsIgnoredPath(fullPath))
@@ -3451,7 +3452,7 @@ public sealed class SolutionManager
         {
             // Atomic saves can raise Create/Change before Renamed. Delay the permanent facts until the batch is read.
             // See docs/archive/readme-demo-defects/validation.md (D-02).
-            session.DeferCompositionChange(canonical);
+            session.DeferCompositionChange(canonical, changeType);
             return null;
         }
 
@@ -3472,16 +3473,16 @@ public sealed class SolutionManager
             && expandDeletedDescendants && changeType != WatcherChangeTypes.Renamed
             && map.Find(canonical) is { Present: true } loadedSource
             && loadedSource.Occurrences.All(static occurrence => occurrence.Role == InputRole.UserInput);
-        session.RecordDiskEvent(decision, recoverableSourceAbsence);
+        session.RecordDiskEvent(decision, recoverableSourceAbsence, changeType);
         if (decision.GraphFile)
         {
-            MarkProjectGraphStaleFromGraphFile();
+            _staleEvidence.NoteGraphChange(canonical, changeType.ToString());
             return canonical;
         }
 
         if (decision.CompositionStale && !recoverableSourceAbsence)
         {
-            MarkProjectGraphStaleFromComposition();
+            _staleEvidence.NoteMembershipChange(canonical, (deferredEvent ?? changeType).ToString());
         }
 
         if (decision.DirtyUserSource)
@@ -3498,7 +3499,11 @@ public sealed class SolutionManager
         return null;
     }
 
-    private string? QueueDiskPathWithoutMap(WorkspaceInputSession session, string fullPath, bool recordBaselineWrite)
+    private string? QueueDiskPathWithoutMap(
+        WorkspaceInputSession session,
+        string fullPath,
+        WatcherChangeTypes changeType,
+        bool recordBaselineWrite)
     {
         if (WorkspaceDiskPathFilter.IsIgnoredPath(fullPath))
         {
@@ -3512,7 +3517,7 @@ public sealed class SolutionManager
                 Baseline.RecordWrite(fullPath);
             }
             session.NotePendingContent(fullPath);
-            MarkProjectGraphStaleFromGraphFile();
+            _staleEvidence.NoteGraphChange(fullPath, changeType.ToString());
             return fullPath;
         }
 
@@ -3541,7 +3546,7 @@ public sealed class SolutionManager
     /// <summary>Reconciles this generation's provisional events while its session gate is held.</summary>
     private void ReconcileDeferredCompositionChanges(WorkspaceInputSession session)
     {
-        foreach (var (path, replacement) in session.DrainDeferredCompositionChanges())
+        foreach (var (path, (replacement, changeType)) in session.DrainDeferredCompositionChanges())
         {
             if (replacement is not null && session.InputMap is { } map
                 && WorkspaceDiskEventClassifier.IsConfirmedAtomicSave(path, replacement, map))
@@ -3550,7 +3555,12 @@ public sealed class SolutionManager
             }
             else
             {
-                QueueDiskPath(session, path, WatcherChangeTypes.Created, allowAtomicSaveDeferral: false);
+                QueueDiskPath(
+                    session,
+                    path,
+                    WatcherChangeTypes.Created,
+                    allowAtomicSaveDeferral: false,
+                    deferredEvent: changeType);
             }
         }
     }
@@ -3635,30 +3645,11 @@ public sealed class SolutionManager
     {
         if (WorkspaceDiskPathFilter.IsProjectGraphFile(canonicalPath))
         {
-            MarkProjectGraphStaleFromGraphFile();
+            _staleEvidence.NoteGraphChange(canonicalPath, "Workspace write");
         }
     }
 
     private bool IsMissingOnDisk(string fullPath) => _missingOnDiskPaths.ContainsKey(fullPath);
-
-    private void MarkProjectGraphStaleFromGraphFile()
-    {
-        _projectGraphStaleFromGraphFile = true;
-        _projectGraphStale = true;
-    }
-
-    private void MarkProjectGraphStaleFromComposition()
-    {
-        _projectGraphStaleFromComposition = true;
-        _projectGraphStale = true;
-    }
-
-    private void ClearProjectGraphStale()
-    {
-        _projectGraphStale = false;
-        _projectGraphStaleFromGraphFile = false;
-        _projectGraphStaleFromComposition = false;
-    }
 
     private IReadOnlyList<DocumentId> FindUserDocumentIdsForPath(Solution solution, string fullFilePath)
     {
@@ -3727,14 +3718,10 @@ public sealed class SolutionManager
         int PendingCount);
 
     internal const string ProjectGraphFileStaleHint =
-        "> **Note:** A `.csproj` / `.sln` / `Directory.Build.props` changed on disk. Saved `.cs` files are synced; "
-        + "package refs and compile globs may be stale. Call `reset_workspace` then `load_workspace` "
-        + "(or `load_workspace` alone — a stale project graph skips the load cache).";
+        "> **Note:** Project graph inputs may have changed. References may be stale.";
 
     internal const string ProjectGraphCompositionStaleHint =
-        "> **Note:** A saved `.cs` file appeared or disappeared outside the loaded workspace snapshot. "
-        + "MSBuild decides membership on reload — the file is not guaranteed to enter the workspace. Call `reset_workspace` then `load_workspace` "
-        + "(or `load_workspace` alone — a stale project graph skips the load cache).";
+        "> **Note:** Project membership may have changed. MSBuild reevaluates it on reload.";
 
     /// <summary>
     /// Working set threshold (bytes) above which a memory warning is emitted.
@@ -3766,9 +3753,7 @@ public sealed class SolutionManager
     private WorkspaceDiskWatcherStatus _diskWatcherStatus = WorkspaceDiskWatcherStatus.None;
     private readonly ConcurrentDictionary<string, byte> _missingOnDiskPaths;
     private volatile bool _refreshAllDocuments;
-    private volatile bool _projectGraphStale;
-    private volatile bool _projectGraphStaleFromGraphFile;
-    private volatile bool _projectGraphStaleFromComposition;
+    private volatile WorkspaceStaleEvidence _staleEvidence = new(Guid.Empty);
     private MSBuildWorkspace? _workspace;
     private Solution? _solution;
     private ImmutableDictionary<ProjectId, ProjectLoadMetadata> _loadedProjectMetadata =

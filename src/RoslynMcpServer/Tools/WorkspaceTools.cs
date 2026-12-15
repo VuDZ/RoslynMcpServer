@@ -31,7 +31,7 @@ public sealed class WorkspaceTools
         + "A different configuration reloads and keeps platform/TFM you did not mention. Same path with no explicit differences returns the loaded workspace. "
         + "Optional configuration/platform/targetFramework are MSBuild global properties; targetFramework is required when the project uses TargetFrameworks. "
         + "Optional buildArgs is a session suffix for later `dotnet build` (probe and pre-test build); do not put -c / -p:Platform / -v / --no-incremental there. "
-        + "briefOutput=true collapses MSBuild/NuGet warnings to category and code counts (default false). Failures always print in full. "
+        + "briefOutput=true collapses MSBuild/NuGet warnings to category and code counts (default false). Failed loads report bounded details, including whether the graph is usable. "
         + "logProjectOutputDiagnostics=true logs OutputFilePath/GeneratedFilesOutputDirectory and AnalyzerReference existence to the server log. "
         + "shadowCopyInSolutionAnalyzers=true rewrites in-solution AnalyzerReferences to private shadow copies (session-sticky; not a RoslynMcp.jsonc key; reset_workspace clears).")]
     public async Task<string> LoadWorkspace(
@@ -45,7 +45,7 @@ public sealed class WorkspaceTools
         string? targetFramework = null,
         [Description("Extra arguments appended to later `dotnet build` (probe and pre-test build). Omit for none. Do not include -c, -p:Platform, -v, or --no-incremental.")]
         string? buildArgs = null,
-        [Description("When true, collapse workspace warnings to category and code counts. Default false keeps full messages. Failures always print in full.")]
+        [Description("When true, collapse workspace warnings to category and code counts. Successful loads default to full messages. Failed loads always limit diagnostic output.")]
         bool briefOutput = false,
         [Description("When true, log per-project OutputFilePath/GeneratedFilesOutputDirectory and AnalyzerReference existence/timestamp at Information level (see tail_tool_log / read_log_tail). Default false. Diagnostic-only; not included in this tool's return value.")]
         bool logProjectOutputDiagnostics = false,
@@ -54,6 +54,7 @@ public sealed class WorkspaceTools
         CancellationToken cancellationToken = default)
     {
         string? fullPath = null;
+        WorkspaceLoadPreparationResult load;
         Solution solution;
         IReadOnlyList<AnalyzerReferenceShadowCopier.RewriteResult> shadowCopyResults;
         try
@@ -63,7 +64,7 @@ public sealed class WorkspaceTools
                 fullPath = Path.GetFullPath(workspacePath);
             }
 
-            var load = await _solutionManager.LoadAndPrepareAsync(
+            load = await _solutionManager.LoadAndPrepareAsync(
                     fullPath ?? workspacePath,
                     shadowCopyInSolutionAnalyzers,
                     cancellationToken,
@@ -100,45 +101,24 @@ public sealed class WorkspaceTools
                 return Complete(WorkspaceLoadGuidance.FormatRoslynMsBuildBuildHostFailureMessage(workspacePath));
             }
 
-            return Complete(BuildFailureReport(workspacePath, new[] { ex.Message }));
+            return Complete(WorkspaceLoadDiagnosticsReporter.FormatException(workspacePath, ex.Message));
         }
 
         var projects = solution.Projects.ToList();
         var projectCount = projects.Count;
-        var diagnostics = _solutionManager.LastDiagnostics
+        var diagnostics = load.Diagnostics
             .Select(d => WorkspaceDiagnosticFormatter.Format(d.Kind.ToString(), d.Message))
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
         if (projectCount == 0 || diagnostics.Any(WorkspaceDiagnosticFormatter.IsBlockingLoadFailure))
         {
-            if (diagnostics.Any(WorkspaceDiagnosticFormatter.IsMissingTargetFrameworkEvaluation))
-            {
-                return Complete(WorkspaceLoadGuidance.FormatMissingTargetFrameworkWorkspaceLoadMessage(
-                    workspacePath,
-                    diagnostics,
-                    _solutionManager.LoadedConfiguration,
-                    _solutionManager.LoadedPlatform));
-            }
-
-            if (diagnostics.Any(WorkspaceDiagnosticFormatter.IsMissingCompileTarget))
-            {
-                return Complete(WorkspaceLoadGuidance.FormatMissingCompileTargetWorkspaceLoadMessage(
-                    workspacePath,
-                    diagnostics,
-                    _solutionManager.LoadedConfiguration,
-                    _solutionManager.LoadedPlatform,
-                    _solutionManager.LoadedTargetFramework));
-            }
-
-            if (diagnostics.Any(WorkspaceLoadGuidance.IsRoslynMsBuildBuildHostFailure))
-            {
-                return Complete(WorkspaceLoadGuidance.FormatRoslynMsBuildBuildHostFailureMessage(workspacePath));
-            }
-
-            return Complete(BuildFailureReport(
-                    workspacePath,
-                    diagnostics.Count > 0 ? diagnostics : new[] { "Workspace loaded with zero projects." }));
+            return Complete(WorkspaceLoadDiagnosticsReporter.FormatFailure(
+                workspacePath,
+                projectCount,
+                load.PublishedProjectList.Solution is not null,
+                diagnostics,
+                GetLoadFailureGuidance(workspacePath, diagnostics)));
         }
 
         if (logProjectOutputDiagnostics)
@@ -335,21 +315,33 @@ public sealed class WorkspaceTools
         }
     }
 
-    private static string BuildFailureReport(string path, IEnumerable<string> errors)
+    private string? GetLoadFailureGuidance(string workspacePath, IReadOnlyList<string> diagnostics)
     {
-        var sb = new StringBuilder();
-        sb.AppendLine("## Workspace Load Failed");
-        sb.AppendLine();
-        sb.AppendLine($"- **Path:** `{path}`");
-        sb.AppendLine();
-        sb.AppendLine("### Errors");
-        foreach (var error in errors)
+        if (diagnostics.Any(WorkspaceDiagnosticFormatter.IsMissingTargetFrameworkEvaluation))
         {
-            sb.AppendLine($"- {error}");
+            return WorkspaceLoadGuidance.FormatMissingTargetFrameworkWorkspaceLoadMessage(
+                workspacePath,
+                diagnostics,
+                _solutionManager.LoadedConfiguration,
+                _solutionManager.LoadedPlatform);
         }
 
-        sb.Append(MsBuildEnvironmentInfo.FormatMarkdownSection());
-        return sb.ToString();
+        if (diagnostics.Any(WorkspaceDiagnosticFormatter.IsMissingCompileTarget))
+        {
+            return WorkspaceLoadGuidance.FormatMissingCompileTargetWorkspaceLoadMessage(
+                workspacePath,
+                diagnostics,
+                _solutionManager.LoadedConfiguration,
+                _solutionManager.LoadedPlatform,
+                _solutionManager.LoadedTargetFramework);
+        }
+
+        if (diagnostics.Any(WorkspaceLoadGuidance.IsRoslynMsBuildBuildHostFailure))
+        {
+            return WorkspaceLoadGuidance.FormatRoslynMsBuildBuildHostFailureMessage(workspacePath);
+        }
+
+        return null;
     }
 
     private static string InferCompactProjectType(Project project)
