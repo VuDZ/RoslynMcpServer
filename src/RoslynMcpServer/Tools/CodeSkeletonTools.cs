@@ -13,14 +13,6 @@ public sealed class CodeSkeletonTools
 {
     public const int MaxDirectoryFiles = 20;
 
-    private static readonly HashSet<string> SkippedDirectorySegments = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "bin",
-        "obj",
-        "Test",
-        "Tests"
-    };
-
     private readonly ILogger<CodeSkeletonTools> _logger;
 
     public CodeSkeletonTools(ILogger<CodeSkeletonTools> logger)
@@ -35,6 +27,7 @@ public sealed class CodeSkeletonTools
     public async Task<string> GetCodeSkeleton(
         [Description("Path to a .cs file or a directory of .cs files.")]
         string? path = null,
+        [Description("Include Test/Tests directories. Directory scans always skip bin/obj.")] bool includeTests = false,
         CancellationToken cancellationToken = default)
     {
         const string toolName = nameof(GetCodeSkeleton);
@@ -68,13 +61,14 @@ public sealed class CodeSkeletonTools
             }
             else
             {
-                var (files, wasTruncated) = CollectCsFilesFromDirectory(fullPath, cancellationToken);
+                var (files, wasTruncated) = CollectCsFilesFromDirectory(fullPath, includeTests, cancellationToken);
                 truncatedDir = wasTruncated;
                 if (files.Count == 0)
                 {
-                    return ToolTelemetry.TraceAndReturn(
-                        toolName,
-                        $"No `.cs` files found under `{fullPath}` (after skipping `bin`/`obj`/`Test`/`Tests` segments).");
+                    var skipped = includeTests
+                        ? "after skipping `bin`/`obj` segments"
+                        : "after skipping `bin`/`obj`/`Test`/`Tests` segments. Use `includeTests=true` to include tests";
+                    return ToolTelemetry.TraceAndReturn(toolName, $"No `.cs` files found under `{fullPath}` ({skipped}).");
                 }
 
                 targets = files;
@@ -140,7 +134,10 @@ public sealed class CodeSkeletonTools
         }
     }
 
-    private static (List<string> Files, bool Truncated) CollectCsFilesFromDirectory(string rootDir, CancellationToken cancellationToken)
+    private static (List<string> Files, bool Truncated) CollectCsFilesFromDirectory(
+        string rootDir,
+        bool includeTests,
+        CancellationToken cancellationToken)
     {
         var options = new EnumerationOptions
         {
@@ -153,7 +150,7 @@ public sealed class CodeSkeletonTools
         foreach (var file in Directory.EnumerateFiles(rootDir, "*.cs", options))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (ShouldSkipPathByDirectorySegments(file))
+            if (ShouldSkipPathByDirectorySegments(file, includeTests))
             {
                 continue;
             }
@@ -171,7 +168,7 @@ public sealed class CodeSkeletonTools
         return (discovered, truncated);
     }
 
-    private static bool ShouldSkipPathByDirectorySegments(string fullPath)
+    private static bool ShouldSkipPathByDirectorySegments(string fullPath, bool includeTests)
     {
         var dir = Path.GetDirectoryName(fullPath);
         if (string.IsNullOrEmpty(dir))
@@ -182,7 +179,10 @@ public sealed class CodeSkeletonTools
         for (var current = dir; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current)!)
         {
             var segment = Path.GetFileName(current);
-            if (segment.Length > 0 && SkippedDirectorySegments.Contains(segment))
+            if (segment.Equals("bin", StringComparison.OrdinalIgnoreCase)
+                || segment.Equals("obj", StringComparison.OrdinalIgnoreCase)
+                || (!includeTests && (segment.Equals("Test", StringComparison.OrdinalIgnoreCase)
+                    || segment.Equals("Tests", StringComparison.OrdinalIgnoreCase))))
             {
                 return true;
             }

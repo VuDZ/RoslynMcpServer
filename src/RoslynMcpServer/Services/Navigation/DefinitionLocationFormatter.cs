@@ -9,13 +9,55 @@ namespace RoslynMcpServer.Services.Navigation;
 /// </summary>
 internal static class DefinitionLocationFormatter
 {
-    public static string FormatLocation(ISymbol symbol, Location location, string? previewSourceLine = null)
+    public static IEnumerable<(ISymbol Symbol, Location? Location, string Projects)> GroupLocations(
+        Solution solution,
+        IEnumerable<ISymbol> symbols)
+    {
+        // Linked files produce a symbol per compilation. Path alone would collapse partial declarations,
+        // and a short display name would hide different parameter types selected by conditional imports.
+        var locations = symbols.SelectMany(symbol => symbol.Locations
+            .Where(location => location.IsInSource && location.SourceTree is not null)
+            .DefaultIfEmpty()
+            .Select(location => (Symbol: symbol, Location: location)));
+        var groups = locations.GroupBy(item => (
+            item.Location?.SourceTree?.FilePath,
+            item.Location?.SourceSpan,
+            item.Symbol.Kind,
+            Signature: item.Symbol.ToDisplayString(SignatureFormat)));
+
+        foreach (var group in groups)
+        {
+            var first = group.First();
+            var projects = group
+                .Select(item => solution.GetDocument(item.Location?.SourceTree)?.Project)
+                .OfType<Project>()
+                .DistinctBy(project => project.Id)
+                .GroupBy(project => project.Name, StringComparer.Ordinal)
+                .SelectMany(byName => byName.Select(project => byName.Count() == 1
+                    ? project.Name
+                    : $"{project.Name} ({project.FilePath ?? project.Id.ToString()})"))
+                .Order(StringComparer.Ordinal);
+            var projectNames = string.Join(", ", projects);
+            if (projectNames.Length == 0)
+            {
+                projectNames = $"(unknown project, assembly {first.Symbol.ContainingAssembly?.Name ?? "unknown"})";
+            }
+
+            yield return (first.Symbol, first.Location, projectNames);
+        }
+    }
+
+    public static string FormatLocation(
+        ISymbol symbol,
+        Location location,
+        string? previewSourceLine = null,
+        string? projects = null)
     {
         ArgumentNullException.ThrowIfNull(symbol);
         ArgumentNullException.ThrowIfNull(location);
 
         var sb = new StringBuilder();
-        AppendLocation(sb, symbol, location, previewSourceLine);
+        AppendLocation(sb, symbol, location, previewSourceLine, projects);
         return sb.ToString().TrimEnd();
     }
 
@@ -28,7 +70,12 @@ internal static class DefinitionLocationFormatter
         return sb.ToString().TrimEnd();
     }
 
-    public static void AppendLocation(StringBuilder sb, ISymbol symbol, Location location, string? previewSourceLine = null)
+    public static void AppendLocation(
+        StringBuilder sb,
+        ISymbol symbol,
+        Location location,
+        string? previewSourceLine = null,
+        string? projects = null)
     {
         ArgumentNullException.ThrowIfNull(sb);
         ArgumentNullException.ThrowIfNull(symbol);
@@ -40,7 +87,12 @@ internal static class DefinitionLocationFormatter
         var linePos = location.GetLineSpan().StartLinePosition;
 
         sb.AppendLine($"Symbol: {display}");
+        sb.AppendLine($"  Kind: {GetKind(symbol)}");
         sb.AppendLine($"  Full name: {fqn}");
+        if (projects is not null)
+        {
+            sb.AppendLine($"  Projects: {projects}");
+        }
         sb.AppendLine($"  File: {path}");
         sb.AppendLine($"  Line: {linePos.Line + 1}");
         sb.AppendLine($"  Column: {linePos.Character + 1}");
@@ -59,8 +111,16 @@ internal static class DefinitionLocationFormatter
 
         var display = symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
         sb.AppendLine($"Symbol: {display}");
+        sb.AppendLine($"  Kind: {GetKind(symbol)}");
         sb.AppendLine($"  Full name: {SymbolDeclarationResolver.GetSymbolFqn(symbol)}");
         sb.AppendLine("  (no in-source locations — metadata or implicit declaration only)");
         sb.AppendLine();
     }
+
+    private static string GetKind(ISymbol symbol) =>
+        symbol is INamedTypeSymbol type ? $"Type ({type.TypeKind})" : symbol.Kind.ToString();
+
+    private static readonly SymbolDisplayFormat SignatureFormat = SymbolDisplayFormat.CSharpErrorMessageFormat
+        .AddMemberOptions(SymbolDisplayMemberOptions.IncludeType | SymbolDisplayMemberOptions.IncludeRef)
+        .AddKindOptions(SymbolDisplayKindOptions.IncludeTypeKeyword);
 }

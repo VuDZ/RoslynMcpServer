@@ -6,6 +6,7 @@ using Xunit;
 
 namespace RoslynMcpServer.Tests.Search;
 
+[Collection(ProcessCurrentDirectoryCollection.Name)]
 public sealed class UtilityToolsSearchCodeTests
 {
     [Fact]

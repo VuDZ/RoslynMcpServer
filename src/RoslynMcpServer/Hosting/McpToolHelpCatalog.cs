@@ -53,12 +53,12 @@ public static class McpToolHelpCatalog
             },
             ["get_mcp_server_info"] = new()
             {
-                Workflow = "After publishing and reconnecting your MCP client, use this to confirm the process path, server assembly identity, profile, startup groups, dynamic groups, and current tool count. Also shows RoslynMcp.jsonc paths read (exe then cwd), merged keys, unknown-key warnings, parse failures, and whether the solution came from the file or load_workspace. Does not start a lazy load.",
+                Workflow = "After publishing and reconnecting your MCP client, use this to confirm the process path, server assembly identity, profile, startup groups, dynamic groups, and current tool count. Also shows RoslynMcp.jsonc paths read (exe then cwd), merged keys, unknown-key warnings, parse failures, and whether the solution came from the file or load_workspace. Shows the first recorded cause of stale workspace warnings. Does not start a lazy load.",
             },
             ["load_workspace"] = new()
             {
                 Prerequisites = "workspacePath must be a .sln, .slnx, or .csproj file. For a solution filter, load the backing .sln or .slnx named in solution.path. A direct .csproj requires require-solution=false in RoslynMcp.jsonc (the default).",
-                Workflow = "Call this before C# analysis unless RoslynMcp.jsonc already set workspace-path (first semantic tool loads that path and waits; it does not cancel an in-progress load). Compares only arguments you passed: omitted configuration/platform/targetFramework/buildArgs do not clear already-loaded values. Passing a different configuration reloads with that configuration and keeps platform/TFM you did not mention. Prefer a solution file for multi-config repos. Pass targetFramework when the project uses TargetFrameworks. run_dotnet_build and run_dotnet_test inherit configuration/platform when omitted. Optional buildArgs is a session suffix for later `dotnet build` (probe and pre-test build). On a large .sln pass briefOutput=true to collapse MSBuild/NuGet warnings; failures still print in full. logProjectOutputDiagnostics=true logs per-project OutputFilePath/GeneratedFilesOutputDirectory and AnalyzerReference existence/timestamp to the MCP log — use when an analyzer/generator project is not producing generated sources under a Directory.Build.props that overrides OutputPath. shadowCopyInSolutionAnalyzers=true fixes that case: rewrites a provenance-confirmed AnalyzerReference to a shadow copy of the referenced project's own resolved output (requires that project already built once). Activation is session-sticky: cached false/omitted preserves an active overlay; reset_workspace or another load key clears it. Not a RoslynMcp.jsonc key.",
+                Workflow = "Call this before C# analysis unless RoslynMcp.jsonc already set workspace-path (first semantic tool loads that path and waits; it does not cancel an in-progress load). Compares only arguments you passed: omitted configuration/platform/targetFramework/buildArgs do not clear already-loaded values. Passing a different configuration reloads with that configuration and keeps platform/TFM you did not mention. Prefer a solution file for multi-config repos. Pass targetFramework when the project uses TargetFrameworks. run_dotnet_build and run_dotnet_test inherit configuration/platform when omitted. Optional buildArgs is a session suffix for later `dotnet build` (probe and pre-test build). On a large .sln pass briefOutput=true to collapse MSBuild/NuGet warnings; diagnostic lists on failed loads are bounded even with briefOutput=false. logProjectOutputDiagnostics=true logs per-project OutputFilePath/GeneratedFilesOutputDirectory and AnalyzerReference existence/timestamp to the MCP log — use when an analyzer/generator project is not producing generated sources under a Directory.Build.props that overrides OutputPath. shadowCopyInSolutionAnalyzers=true fixes that case: rewrites a provenance-confirmed AnalyzerReference to a shadow copy of the referenced project's own resolved output (requires that project already built once). Activation is session-sticky: cached false/omitted preserves an active overlay; reset_workspace or another load key clears it. Not a RoslynMcp.jsonc key.",
                 Pitfalls = "Host abort mid-load is a client timeout, not an MSBuild failure. Restore/design-time warnings do not fail load; NU/MSB/NETSDK errors do. A changed .csproj/.sln does not auto-reopen MSBuild — call again or reset_workspace. Unsaved editor buffers are ignored. logProjectOutputDiagnostics output goes only to the server log (tail_tool_log / read_log_tail), not to this tool's return value. shadowCopyInSolutionAnalyzers requires complete load-session provenance; filename similarity is not evidence, and the tool does not build analyzers itself. Without ROSLYN_MCP_WORKSPACE, cwd is often the user profile so RoslynMcp.jsonc may be read from the wrong place.",
                 RelatedTools = ["reset_workspace", "run_dotnet_build", "run_dotnet_test", "get_mcp_server_info"],
             },
@@ -77,7 +77,7 @@ public static class McpToolHelpCatalog
             },
             ["get_code_skeleton"] = new()
             {
-                Workflow = "Pass a .cs file or a directory (recursive, skips bin/obj/Test/Tests, at most 20 files). No workspace required.",
+                Workflow = "Pass a .cs file or scan a directory recursively (up to 20 files). Set includeTests=true to include Test/Tests directories. Directory scans always skip bin/obj.",
                 Pitfalls = "Does not accept assemblyName/typeName. Method bodies are stripped.",
                 RelatedTools = ["get_class_skeleton", "get_decompiled_class_skeleton"],
             },
@@ -95,7 +95,7 @@ public static class McpToolHelpCatalog
             ["find_symbol_definition"] = new()
             {
                 Prerequisites = "Requires load_workspace.",
-                Workflow = "Omit filePath for solution-wide name search (case-insensitive). Pass filePath without line to select the single declaration in that file. Pass filePath+line (optional column) for positional go-to-definition; symbolName may be omitted with filePath+line+column. Each printed location includes column and full name. Optional preview appends source text (max 400 chars; config preview, else false). Optional maxResults/overflowCursor (default 50 or ROSLYN_MCP_MAX_RESULTS, 1–500).",
+                Workflow = "Omit filePath for solution-wide name search (case-insensitive). Pass filePath without line to select the single declaration in that file. Pass filePath+line (optional column) for positional go-to-definition; symbolName may be omitted with filePath+line+column. For solution-wide searches, symbolKind accepts type, method, property, field or event. Shared declarations list their projects together. Optional preview appends source text (max 400 chars; config preview, else false). Optional maxResults/overflowCursor (default 50 or ROSLYN_MCP_MAX_RESULTS, 1–500).",
                 Pitfalls = "File without line is case-sensitive; several declarations → error listing FQN and identifier line:column (no silent first). Solution-wide name search stays case-insensitive. line without filePath is an error. Unsaved buffers are ignored. Over maxResults: pass overflowCursor for the next chunk (remainder not dropped).",
                 RelatedTools = ["find_usages", "find_symbol_references", "search_code"],
             },
@@ -167,7 +167,7 @@ public static class McpToolHelpCatalog
             {
                 Workflow = "Returns disk text with a preview budget of 32,000 UTF-16 code units and 500 lines. "
                            + "LF, CRLF, and CR delimit lines. A final line ending adds no line. "
-                           + "If the line limit is exceeded first, the preview contains the first 100 lines.",
+                           + "If the line limit is exceeded first, the preview contains the first 100 lines. The header shows where to resume a truncated read.",
                 Pitfalls = "Use read_file_range for a range of lines or a local editor for part of a long line.",
                 RelatedTools = ["read_file_range", "get_method_body"],
             },
@@ -178,8 +178,8 @@ public static class McpToolHelpCatalog
             },
             ["search_code"] = new()
             {
-                Workflow = "Managed file walk by default. Pass useRipgrep=true to run rg only (no fallback). Missing rg is fine on ordinary calls.",
-                Pitfalls = "Not for finding where a symbol is declared — use find_symbol_definition. Managed walk skips bin, obj, .git, and .vs. Ripgrep may skip hidden and gitignored files.",
+                Workflow = "Managed file walk by default. Use cs, .cs or *.cs in extension lists, or * alone for all files. Pass useRipgrep=true to run rg only (no fallback).",
+                Pitfalls = "Not for finding where a symbol is declared — use find_symbol_definition. Managed walk skips bin, obj, .git, and .vs. Check scanned counts and partial warnings before concluding absence. Ripgrep may skip hidden and gitignored files.",
                 RelatedTools = ["find_symbol_definition", "find_usages"],
             },
             ["list_directory_tree"] = new()
@@ -188,7 +188,7 @@ public static class McpToolHelpCatalog
             },
             ["get_method_body"] = new()
             {
-                Workflow = "Reads disk. First matching method wins; use update_method_body with parameterTypes when overloads matter.",
+                Workflow = "Reads disk. If the name is ambiguous, pass declarationLine with the 1-based line of the method identifier.",
                 RelatedTools = ["update_method_body", "get_file_content"],
             },
             ["update_file_content"] = new()

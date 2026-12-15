@@ -4,6 +4,11 @@ Tracks MCP tools relevant to [`AGENTS.md.sample`](AGENTS.md.sample) (copy into a
 
 ### Unreleased
 
+- `search_code` accepts `cs`, `.cs` and `*.cs`, rejects file names and unsupported masks, and reports the matching mode. Managed scans preserve matches across read failures, report partial coverage and distinguish zero eligible files from zero matches.
+- Failed workspace loads report whether an incomplete workspace is available and limit the diagnostic list. Check `get_mcp_server_info` for the first events behind stale graph or membership warnings.
+- Truncated `get_file_content` results start with the actual preview range and a continuation line. `get_code_skeleton` accepts `includeTests=true` when scanning directories.
+- `find_symbol_definition` shows declaration kinds and project context, groups shared declarations and accepts a solution-wide `symbolKind` filter. Ambiguous `get_method_body` calls now list candidates. Pass `declarationLine` to select an overload.
+
 - `run_dotnet_test`, `run_specific_test` and `run_test_by_filter` accept an allowlisted `environment` object for a single test run. Set `ROSLYN_MCP_ANALYZER_LIFECYCLE` to `"1"` to opt in without restarting the server. The inbound RPC log hides the object.
 
 - `estimate_affected_tests` with `run=true` reads each project's outcome, totals and failures from VSTest TRX reports, like the other test tools. Console output is used only for diagnostics, and a cancelled project run is reported as cancelled.

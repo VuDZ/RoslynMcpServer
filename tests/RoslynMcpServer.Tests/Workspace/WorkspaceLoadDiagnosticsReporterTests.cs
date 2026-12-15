@@ -6,6 +6,64 @@ namespace RoslynMcpServer.Tests.Workspace;
 public sealed class WorkspaceLoadDiagnosticsReporterTests
 {
     [Fact]
+    public void Failure_keeps_blocking_examples_ahead_of_warning_flood_and_reports_incomplete_publication()
+    {
+        var warnings = Enumerable.Range(1, 2000)
+            .Select(i => $"Warning (MSBuild design-time): XAML tag not found at line {i}.");
+        var diagnostics = warnings.Concat([
+            "Failure: Project file not found: 'A.vcxproj'",
+            "Failure: Project file not found: 'B.vcxproj'",
+        ]).ToArray();
+
+        var report = WorkspaceLoadDiagnosticsReporter.FormatFailure("App.sln", 138, published: true, diagnostics);
+
+        Assert.Contains("incomplete graph, semantic queries available", report, StringComparison.Ordinal);
+        Assert.Contains("**Projects opened:** 138", report, StringComparison.Ordinal);
+        Assert.Contains("2 blocking, 2000 warnings", report, StringComparison.Ordinal);
+        Assert.Contains("A.vcxproj", report, StringComparison.Ordinal);
+        Assert.Contains("B.vcxproj", report, StringComparison.Ordinal);
+        Assert.DoesNotContain("XAML tag", report, StringComparison.Ordinal);
+        Assert.Contains("**Details omitted:** 0 blocking, 2000 warnings", report, StringComparison.Ordinal);
+        Assert.Equal("status=failed", ToolLogAnalyzer.BuildSummaryLine(report));
+        Assert.True(report.Length <= WorkspaceLoadDiagnosticsReporter.FailureReportLimit);
+    }
+
+    [Fact]
+    public void Failure_reports_a_single_warning_in_both_counts()
+    {
+        var report = WorkspaceLoadDiagnosticsReporter.FormatFailure(
+            "App.sln",
+            1,
+            published: true,
+            ["Failure: Missing project", "Warning: Example"]);
+
+        Assert.Contains("**Distinct diagnostics:** 1 blocking, 1 warning", report, StringComparison.Ordinal);
+        Assert.Contains("**Details omitted:** 0 blocking, 1 warning.", report, StringComparison.Ordinal);
+        Assert.DoesNotContain("1 warnings", report, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void Failure_never_promises_semantic_queries_on_empty_or_unpublished_graphs(int projects, bool published)
+    {
+        var longText = new string('x', 20_000);
+        var report = WorkspaceLoadDiagnosticsReporter.FormatFailure(
+            "App.sln",
+            projects,
+            published,
+            Enumerable.Range(0, 9).Select(i => $"Failure: {i} {longText}").ToArray(),
+            $"## Workspace Load Failed (missing Compile target)\nRetry with targetFramework. {longText}");
+
+        Assert.Contains("semantic workspace unavailable", report, StringComparison.Ordinal);
+        Assert.Contains("9 blocking, 0 warnings", report, StringComparison.Ordinal);
+        Assert.Contains("**Details omitted:** 5 blocking, 0 warnings", report, StringComparison.Ordinal);
+        Assert.Contains("Retry with targetFramework.", report, StringComparison.Ordinal);
+        Assert.EndsWith("[truncated]", report, StringComparison.Ordinal);
+        Assert.True(report.Length <= WorkspaceLoadDiagnosticsReporter.FailureReportLimit);
+    }
+
+    [Fact]
     public void FormatSection_empty_returns_empty()
     {
         Assert.Equal(string.Empty, WorkspaceLoadDiagnosticsReporter.FormatSection([], briefOutput: true));

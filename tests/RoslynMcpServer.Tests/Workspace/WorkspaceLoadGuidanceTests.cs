@@ -3,6 +3,7 @@ using Xunit;
 
 namespace RoslynMcpServer.Tests.Workspace;
 
+[Collection(ProcessCurrentDirectoryCollection.Name)]
 public sealed class WorkspaceLoadGuidanceTests
 {
     [Fact]

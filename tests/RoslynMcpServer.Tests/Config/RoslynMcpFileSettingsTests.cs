@@ -36,6 +36,7 @@ public sealed class RoslynMcpJsoncParserTests
     }
 }
 
+[Collection(ProcessCurrentDirectoryCollection.Name)]
 public sealed class RoslynMcpFileSettingsTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "RoslynMcpFileSettingsTests-" + Guid.NewGuid().ToString("N"));

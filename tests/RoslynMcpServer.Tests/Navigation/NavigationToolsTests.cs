@@ -146,6 +146,69 @@ public sealed class NavigationToolsTests
     }
 
     [Fact]
+    public async Task Definition_kind_filter_distinguishes_the_type_from_a_property()
+    {
+        await using var fixture = await Fixture.CreateAsync(additionalSource: """
+            namespace Demo;
+            public class State { }
+            public class Configuration { public State State { get; set; } }
+            """);
+
+        var all = await fixture.Tools.FindSymbolDefinition("State");
+        Assert.Contains("Kind: Type (Class)", all, StringComparison.Ordinal);
+        Assert.Contains("Kind: Property", all, StringComparison.Ordinal);
+        Assert.Contains("Projects: App", all, StringComparison.Ordinal);
+
+        var type = await fixture.Tools.FindSymbolDefinition("State", symbolKind: "TYPE");
+        Assert.Contains("Full name: Demo.State", type, StringComparison.Ordinal);
+        Assert.DoesNotContain("Kind: Property", type, StringComparison.Ordinal);
+
+        var property = await fixture.Tools.FindSymbolDefinition("State", symbolKind: "property");
+        Assert.Contains("Full name: Demo.Configuration.State", property, StringComparison.Ordinal);
+        Assert.DoesNotContain("Kind: Type", property, StringComparison.Ordinal);
+
+        var missing = await fixture.Tools.FindSymbolDefinition("State", symbolKind: "event");
+        Assert.Contains("no matching event declarations", missing, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("invalid", null)]
+    [InlineData("property", "Sample.cs")]
+    public async Task Definition_kind_validation_precedes_workspace_access(string kind, string? file)
+    {
+        var tools = new NavigationTools(SolutionManagerTestFactory.Create(), NullLogger<NavigationTools>.Instance);
+
+        var result = await tools.FindSymbolDefinition("State", filePath: file, symbolKind: kind);
+
+        Assert.Contains("Error: `symbolKind`", result, StringComparison.Ordinal);
+        Assert.Contains("type, method, property, field or event", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Linked_declarations_are_grouped_before_paging_without_merging_overloads()
+    {
+        await using var fixture = await Fixture.CreateAsync(
+            additionalSource: """
+                namespace Demo;
+                public class Shared
+                {
+                    public void Act(int x) { } public void Act() { }
+                }
+                """,
+            linkAdditionalSource: true);
+
+        var result = await fixture.Tools.FindSymbolDefinition("Act", symbolKind: "method", maxResults: 1);
+        Assert.Contains("Found 4 declaration symbol(s)", result, StringComparison.Ordinal);
+        Assert.Contains("Showing 1 of 2 location(s)", result, StringComparison.Ordinal);
+        Assert.Contains("Projects: App, Linked", result, StringComparison.Ordinal);
+        var cursor = result.Split('`').Single(part => Guid.TryParseExact(part, "N", out _));
+        var tail = await fixture.Tools.FindSymbolDefinition(overflowCursor: cursor);
+        Assert.Contains("Projects: App, Linked", tail, StringComparison.Ordinal);
+        Assert.Contains("Act(int x)", result + tail, StringComparison.Ordinal);
+        Assert.Contains("Act()", result + tail, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Definition_preview_truncates_and_escapes_source_text()
     {
         var tree = CSharpSyntaxTree.ParseText("class Widget {}", path: "Sample.cs");
@@ -292,13 +355,32 @@ public sealed class NavigationToolsTests
             Tools = new NavigationTools(manager, NullLogger<NavigationTools>.Instance);
         }
 
-        public static async Task<Fixture> CreateAsync(bool configPreview = false, string? additionalSource = null)
+        public static async Task<Fixture> CreateAsync(
+            bool configPreview = false,
+            string? additionalSource = null,
+            bool linkAdditionalSource = false)
         {
             MsBuildBootstrapper.Register();
             var root = Path.Combine(Path.GetTempPath(), "NavigationTools-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             var projectPath = Path.Combine(root, "App.csproj");
-            File.WriteAllText(projectPath, """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>""");
+            var reference = linkAdditionalSource ? """<ItemGroup><ProjectReference Include="Linked/Linked.csproj" /></ItemGroup>""" : "";
+            File.WriteAllText(projectPath, $"""
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                  {reference}
+                </Project>
+                """);
+            if (linkAdditionalSource)
+            {
+                var linked = Directory.CreateDirectory(Path.Combine(root, "Linked"));
+                File.WriteAllText(Path.Combine(linked.FullName, "Linked.csproj"), """
+                    <Project Sdk="Microsoft.NET.Sdk">
+                      <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                      <ItemGroup><Compile Include="../Implementations.cs" Link="Shared.cs" /></ItemGroup>
+                    </Project>
+                    """);
+            }
             File.WriteAllText(Path.Combine(root, "Sample.cs"), Source);
             File.WriteAllText(Path.Combine(root, "Other.cs"), "namespace Demo; public partial class Widget { public int Count; }");
             if (additionalSource is not null)

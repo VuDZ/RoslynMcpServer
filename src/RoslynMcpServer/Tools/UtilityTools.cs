@@ -307,11 +307,12 @@ public sealed class UtilityTools
     }
 
     [McpServerTool(Name = "get_method_body", Title = "GetMethodBody")]
-    [Description("Returns the first matching method source from a disk .cs file. First match wins; no overload selection.")]
+    [Description("Returns a method from a disk .cs file. For overloads, select the method identifier line with declarationLine.")]
     public async Task<string> GetMethodBody(
         [Description("Path to the C# source file.")] string filePath,
         [Description("Class containing the method.")] string className,
         [Description("Method name to extract.")] string methodName,
+        [Description("1-based method identifier line for overload selection.")] int? declarationLine = null,
         CancellationToken cancellationToken = default)
     {
         try
@@ -331,6 +332,11 @@ public sealed class UtilityTools
                 return ToolTelemetry.TraceFailureAndReturn(nameof(GetMethodBody), "Method name is empty.");
             }
 
+            if (declarationLine is <= 0)
+            {
+                return ToolTelemetry.TraceFailureAndReturn(nameof(GetMethodBody), "Error: `declarationLine` must be positive.");
+            }
+
             var fullPath = _solutionManager.ResolvePathAgainstWorkspace(filePath);
             if (!File.Exists(fullPath))
             {
@@ -341,27 +347,46 @@ public sealed class UtilityTools
             var syntaxTree = CSharpSyntaxTree.ParseText(source, cancellationToken: cancellationToken);
             var root = await syntaxTree.GetRootAsync(cancellationToken);
 
-            var classNode = root.DescendantNodes()
+            var classes = root.DescendantNodes()
                 .OfType<ClassDeclarationSyntax>()
-                .FirstOrDefault(c => string.Equals(c.Identifier.Text, className, StringComparison.Ordinal));
+                .Where(c => string.Equals(c.Identifier.Text, className, StringComparison.Ordinal))
+                .ToList();
 
-            if (classNode is null)
+            if (classes.Count == 0)
             {
                 return ToolTelemetry.TraceFailureAndReturn(nameof(GetMethodBody), $"Class `{className}` not found in `{fullPath}`.");
             }
 
-            var method = classNode.Members
+            var candidates = classes.SelectMany(c => c.Members)
                 .OfType<MethodDeclarationSyntax>()
-                .FirstOrDefault(m => string.Equals(m.Identifier.Text, methodName, StringComparison.Ordinal));
+                .Where(m => string.Equals(m.Identifier.Text, methodName, StringComparison.Ordinal))
+                .Select(m => (Method: m, Line: m.Identifier.GetLocation().GetLineSpan().StartLinePosition.Line + 1))
+                .ToList();
 
-            if (method is null)
+            if (candidates.Count == 0)
             {
                 return ToolTelemetry.TraceFailureAndReturn(
                     nameof(GetMethodBody),
                     $"Method `{methodName}` was not found in class `{className}` (`{fullPath}`).");
             }
 
-            return ToolTelemetry.TraceAndReturn(nameof(GetMethodBody), method.ToFullString().Trim());
+            var matches = candidates.Where(c => declarationLine is null || c.Line == declarationLine).ToList();
+            if (matches.Count != 1)
+            {
+                var reason = matches.Count == 0
+                    ? $"No declaration on line {declarationLine}."
+                    : $"Ambiguous method `{className}.{methodName}`.";
+                var hint = declarationLine is not null && matches.Count > 1
+                    ? "Multiple declarations on that line. Use `read_file_range`."
+                    : "Select an identifier line with `declarationLine`.";
+                var choices = string.Join(Environment.NewLine, candidates.Select(c =>
+                    $"  {c.Line}: {c.Method.Identifier}{c.Method.TypeParameterList}{c.Method.ParameterList}"));
+                return ToolTelemetry.TraceFailureAndReturn(
+                    nameof(GetMethodBody),
+                    $"{reason} {hint}{Environment.NewLine}{choices}");
+            }
+
+            return ToolTelemetry.TraceAndReturn(nameof(GetMethodBody), matches[0].Method.ToFullString().Trim());
         }
         catch (Exception ex)
         {
@@ -512,7 +537,7 @@ public sealed class UtilityTools
     public async Task<string> SearchCode(
         [Description("Search text, or a regex when useRegex is true.")] string pattern,
         [Description("Root directory. Omit to scan loaded file directory and external project dirs (or process CWD).")] string? directoryPath = null,
-        [Description("File extensions to scan, comma-separated. Use * for all files.")] string? includeExtensions = ".cs",
+        [Description("Comma-separated extensions (cs, .cs, *.cs). Use * alone for all files. No file names or other masks.")] string? includeExtensions = ".cs",
         [Description("Regex when true (.NET managed walk; ripgrep/Rust when useRipgrep is true).")] bool useRegex = false,
         [Description("When true, matching is case-sensitive.")] bool caseSensitive = false,
         [Description("Max matched lines. Omit → 50 / ROSLYN_MCP_MAX_RESULTS / RoslynMcp.jsonc max-results.")]
@@ -542,8 +567,15 @@ public sealed class UtilityTools
                 ? "Note: ripgrepPath was ignored because useRipgrep is false."
                 : null;
 
+            if (!TryParseExtensionFilter(includeExtensions, out var extensionFilter))
+            {
+                return ToolTelemetry.TraceFailureAndReturn(
+                    nameof(SearchCode),
+                    "Error: Invalid `includeExtensions`. Use cs, .cs, *.cs, an extension list such as .cs,.csproj, "
+                    + "or * alone for all files. File names and other masks are unsupported.");
+            }
+
             var candidateRoots = ResolveSearchRootDirectories(directoryPath);
-            var extensionFilter = ParseExtensionFilter(includeExtensions);
             var existingRoots = new List<string>(candidateRoots.Count);
             foreach (var root in candidateRoots)
             {
@@ -553,7 +585,7 @@ public sealed class UtilityTools
                     continue;
                 }
 
-                _logger.LogWarning("SearchCode skipped missing root: {RootDirectory}", root);
+                _logger.LogWarning("SearchCode missing root: {RootDirectory}", root);
             }
 
             if (existingRoots.Count == 0)
@@ -564,14 +596,12 @@ public sealed class UtilityTools
                     $"Error: Directory not found: {missingDisplay}");
             }
 
-            var rootsDisplay = FormatRootsForDisplay(existingRoots);
-
             if (useRipgrep)
             {
                 return await SearchCodeWithRipgrepAsync(
                         pattern,
                         existingRoots,
-                        rootsDisplay,
+                        FormatRootsForDisplay(existingRoots),
                         extensionFilter,
                         useRegex,
                         caseSensitive,
@@ -584,8 +614,8 @@ public sealed class UtilityTools
 
             return SearchCodeManagedWalk(
                 pattern,
-                existingRoots,
-                rootsDisplay,
+                candidateRoots,
+                FormatRootsForDisplay(candidateRoots),
                 extensionFilter,
                 useRegex,
                 caseSensitive,
@@ -603,6 +633,66 @@ public sealed class UtilityTools
             _logger.LogError(ex, "SearchCode failed for pattern {Pattern} in {DirectoryPath}", pattern, directoryPath);
             return ToolTelemetry.TraceFailureAndReturn(nameof(SearchCode), $"Error: {ex.Message}");
         }
+    }
+
+    internal static string FormatManagedSearch(
+        ManagedCodeSearch scan,
+        string pattern,
+        string rootsDisplay,
+        bool useRegex,
+        int maxScanSeconds)
+    {
+        var result = new StringBuilder();
+        if (scan.HasFailures || scan.LimitReached)
+        {
+            result.AppendLine("[!] Results are partial.");
+        }
+
+        if (scan.LimitReached)
+        {
+            result.AppendLine($"[!] Reached maxResults limit ({scan.Matches.Count}).");
+        }
+
+        if (scan.TimedOut)
+        {
+            result.AppendLine($"[!] Search timed out after {maxScanSeconds}s.");
+        }
+
+        if (scan.FileReadErrors > 0 || scan.DirectoryEnumerationErrors > 0)
+        {
+            result.AppendLine($"File read errors: {scan.FileReadErrors}. Directory enumeration errors: {scan.DirectoryEnumerationErrors}.");
+            foreach (var example in scan.FailureExamples)
+            {
+                result.AppendLine($"  - {example}");
+            }
+        }
+
+        if (scan.Matches.Count > 0)
+        {
+            result.AppendLine($"Found {scan.Matches.Count} match(es) for `{pattern}` in {rootsDisplay}.");
+        }
+        else if (scan.HasFailures)
+        {
+            result.AppendLine($"No matches observed for `{pattern}` in {rootsDisplay}. Absence is inconclusive.");
+        }
+        else if (scan.FilesScanned == 0)
+        {
+            result.AppendLine($"No eligible files in {rootsDisplay}. Check `includeExtensions` and the search root.");
+        }
+        else
+        {
+            result.AppendLine($"No matches found for `{pattern}` in {rootsDisplay}.");
+        }
+
+        result.AppendLine(MatchMode(useRegex));
+        result.AppendLine($"Scanned files: {scan.FilesScanned}.");
+        result.AppendLine();
+        foreach (var match in scan.Matches)
+        {
+            result.AppendLine(match);
+        }
+
+        return result.ToString().TrimEnd();
     }
 
     private async Task<string> SearchCodeWithRipgrepAsync(
@@ -663,32 +753,37 @@ public sealed class UtilityTools
                 $"Error: ripgrep failed ({detail}). Omit useRipgrep to use the ordinary managed file walk.");
         }
 
+        var header = "Search engine: ripgrep (hidden and gitignored files may have been skipped)."
+            + Environment.NewLine + MatchMode(useRegex) + Environment.NewLine;
         if (run.Matches.Count == 0)
         {
             if (run.TimedOut)
             {
                 return ToolTelemetry.TraceFailureAndReturn(
                     nameof(SearchCode),
-                    AppendRipgrepHeader(
-                        $"No matches found for `{pattern}` in {rootsDisplay} before timeout ({maxScanSeconds}s)."));
+                    header + $"[!] Search timed out after {maxScanSeconds}s. No matches observed. Results are partial.");
             }
 
             return ToolTelemetry.TraceAndReturn(
                 nameof(SearchCode),
-                AppendRipgrepHeader($"No matches found for `{pattern}` in {rootsDisplay}."));
+                header + $"No matches found for `{pattern}` in {rootsDisplay}.");
         }
 
-        var result = new StringBuilder();
-        result.AppendLine("Search engine: ripgrep (hidden and gitignored files may have been skipped).");
+        var result = new StringBuilder(header);
         result.AppendLine($"Found {run.Matches.Count} match(es) for `{pattern}` in {rootsDisplay}.");
         if (run.MaxResultsReached)
         {
-            result.AppendLine($"[!] Reached maxResults limit ({resolvedMaxResults}).");
+            result.AppendLine($"[!] Reached maxResults limit ({resolvedMaxResults}). Results are partial.");
         }
 
         if (run.TimedOut)
         {
             result.AppendLine($"[!] Search timed out after {maxScanSeconds}s. Results are partial.");
+        }
+
+        if (run.ExitCode >= 2 && !run.MaxResultsReached && !run.TimedOut)
+        {
+            result.AppendLine($"[!] ripgrep exited with code {run.ExitCode}. Results are partial.");
         }
 
         result.AppendLine();
@@ -711,14 +806,11 @@ public sealed class UtilityTools
             success: !run.TimedOut && (run.MaxResultsReached || run.ExitCode < 2));
     }
 
-    private static string AppendRipgrepHeader(string body)
-        => "Search engine: ripgrep (hidden and gitignored files may have been skipped)."
-           + Environment.NewLine
-           + body;
+    private static string MatchMode(bool useRegex) => useRegex ? "Match mode: regex." : "Match mode: literal.";
 
     private string SearchCodeManagedWalk(
         string pattern,
-        IReadOnlyList<string> existingRoots,
+        IReadOnlyList<string> roots,
         string rootsDisplay,
         (bool IncludeAll, HashSet<string> Extensions) extensionFilter,
         bool useRegex,
@@ -748,12 +840,6 @@ public sealed class UtilityTools
             }
         }
 
-        var matches = new List<string>(Math.Min(resolvedMaxResults, 200));
-        var filesScanned = 0;
-        var stopwatch = Stopwatch.StartNew();
-        var scanTimeout = maxScanSeconds > 0 ? TimeSpan.FromSeconds(maxScanSeconds) : Timeout.InfiniteTimeSpan;
-        var timedOut = false;
-
         _logger.LogInformation(
             "SearchCode started: pattern={Pattern} roots={Roots} useRegex={UseRegex} caseSensitive={CaseSensitive} maxResults={MaxResults} maxScanSeconds={MaxScanSeconds}",
             pattern,
@@ -766,186 +852,38 @@ public sealed class UtilityTools
             "SearchCode filter: includeExtensions={IncludeExtensions}",
             extensionFilter.IncludeAll ? "*" : string.Join(",", extensionFilter.Extensions.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)));
 
-        foreach (var rootDirectory in existingRoots)
-        {
-            if (matches.Count >= resolvedMaxResults || timedOut)
-            {
-                break;
-            }
-
-            var directoriesStack = new Stack<string>();
-            directoriesStack.Push(rootDirectory);
-
-            while (directoriesStack.Count > 0 && matches.Count < resolvedMaxResults && !timedOut)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (scanTimeout != Timeout.InfiniteTimeSpan && stopwatch.Elapsed >= scanTimeout)
-                {
-                    timedOut = true;
-                    break;
-                }
-
-                var currentDirectory = directoriesStack.Pop();
-
-                IEnumerable<string> subDirectories;
-                try
-                {
-                    subDirectories = Directory.EnumerateDirectories(currentDirectory);
-                }
-                catch
-                {
-                    continue;
-                }
-
-                foreach (var subDirectory in subDirectories)
-                {
-                    var name = Path.GetFileName(subDirectory);
-                    if (ExcludedDirectories.Contains(name))
-                    {
-                        continue;
-                    }
-
-                    directoriesStack.Push(subDirectory);
-                }
-
-                IEnumerable<string> files;
-                try
-                {
-                    files = Directory.EnumerateFiles(currentDirectory);
-                }
-                catch
-                {
-                    continue;
-                }
-
-                foreach (var file in files)
-                {
-                    if (matches.Count >= resolvedMaxResults || timedOut)
-                    {
-                        break;
-                    }
-
-                    if (!extensionFilter.IncludeAll && !extensionFilter.Extensions.Contains(Path.GetExtension(file)))
-                    {
-                        continue;
-                    }
-
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (scanTimeout != Timeout.InfiniteTimeSpan && stopwatch.Elapsed >= scanTimeout)
-                    {
-                        timedOut = true;
-                        break;
-                    }
-
-                    filesScanned++;
-                    if (filesScanned % 1000 == 0)
-                    {
-                        _logger.LogInformation(
-                            "SearchCode progress: scanned={FilesScanned} matches={Matches} elapsedMs={ElapsedMs} root={RootDirectory}",
-                            filesScanned,
-                            matches.Count,
-                            stopwatch.ElapsedMilliseconds,
-                            rootDirectory);
-                    }
-
-                    int lineNumber = 0;
-                    IEnumerable<string> lines;
-                    try
-                    {
-                        lines = File.ReadLines(file);
-                    }
-                    catch
-                    {
-                        continue;
-                    }
-
-                    foreach (var line in lines)
-                    {
-                        lineNumber++;
-                        var isMatch = useRegex
-                            ? regex!.IsMatch(line)
-                            : line.Contains(pattern, comparison);
-
-                        if (!isMatch)
-                        {
-                            continue;
-                        }
-
-                        matches.Add($"{file}:{lineNumber} | {line}");
-                        if (matches.Count >= resolvedMaxResults)
-                        {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        string PrefixNotes(string body)
-        {
-            if (unusedRipgrepPathNote is null)
-            {
-                return body;
-            }
-
-            return unusedRipgrepPathNote + Environment.NewLine + body;
-        }
-
-        if (matches.Count == 0)
-        {
-            if (timedOut)
-            {
-                _logger.LogWarning(
-                    "SearchCode timed out with no matches: pattern={Pattern} scanned={FilesScanned} elapsedMs={ElapsedMs} roots={Roots}",
-                    pattern,
-                    filesScanned,
-                    stopwatch.ElapsedMilliseconds,
-                    rootsDisplay);
-                return ToolTelemetry.TraceFailureAndReturn(
-                    nameof(SearchCode),
-                    PrefixNotes(
-                        $"No matches found for `{pattern}` in {rootsDisplay} before timeout ({maxScanSeconds}s). Scanned files: {filesScanned}."));
-            }
-
-            return ToolTelemetry.TraceAndReturn(
-                nameof(SearchCode),
-                PrefixNotes($"No matches found for `{pattern}` in {rootsDisplay}."));
-        }
-
-        var result = new StringBuilder();
-        if (unusedRipgrepPathNote is not null)
-        {
-            result.AppendLine(unusedRipgrepPathNote);
-        }
-
-        result.AppendLine($"Found {matches.Count} match(es) for `{pattern}` in {rootsDisplay}.");
-        result.AppendLine($"Scanned files: {filesScanned}.");
-        if (matches.Count >= resolvedMaxResults)
-        {
-            result.AppendLine($"[!] Reached maxResults limit ({resolvedMaxResults}).");
-        }
-
-        if (timedOut)
-        {
-            result.AppendLine($"[!] Search timed out after {maxScanSeconds}s. Results are partial.");
-        }
-
-        result.AppendLine();
-        foreach (var match in matches)
-        {
-            result.AppendLine(match);
-        }
+        var scan = new ManagedCodeSearch(
+            _logger,
+            resolvedMaxResults,
+            maxScanSeconds,
+            line => regex is null ? line.Contains(pattern, comparison) : regex.IsMatch(line),
+            TimeProvider.System);
+        scan.Scan(
+            roots,
+            ExcludedDirectories,
+            extensionFilter,
+            Directory.EnumerateFiles,
+            File.ReadLines,
+            cancellationToken);
 
         _logger.LogInformation(
-            "SearchCode completed: pattern={Pattern} roots={Roots} matches={Matches} scanned={FilesScanned} timedOut={TimedOut} elapsedMs={ElapsedMs}",
+            "SearchCode completed: pattern={Pattern} roots={Roots} matches={Matches} scanned={FilesScanned} timedOut={TimedOut} fileErrors={FileErrors} directoryErrors={DirectoryErrors} elapsedMs={ElapsedMs}",
             pattern,
             rootsDisplay,
-            matches.Count,
-            filesScanned,
-            timedOut,
-            stopwatch.ElapsedMilliseconds);
+            scan.Matches.Count,
+            scan.FilesScanned,
+            scan.TimedOut,
+            scan.FileReadErrors,
+            scan.DirectoryEnumerationErrors,
+            (long)scan.Elapsed.TotalMilliseconds);
 
-        return ToolTelemetry.TraceAndReturn(nameof(SearchCode), result.ToString().TrimEnd(), success: !timedOut);
+        var report = FormatManagedSearch(scan, pattern, rootsDisplay, useRegex, maxScanSeconds);
+        if (unusedRipgrepPathNote is not null)
+        {
+            report = unusedRipgrepPathNote + Environment.NewLine + report;
+        }
+
+        return ToolTelemetry.TraceAndReturn(nameof(SearchCode), report, success: !scan.HasFailures);
     }
 
     /// <summary>
@@ -1003,28 +941,33 @@ public sealed class UtilityTools
         return string.Join("; ", roots.Select(static root => $"`{root}`"));
     }
 
-    private static (bool IncludeAll, HashSet<string> Extensions) ParseExtensionFilter(string? includeExtensions)
+    private static bool TryParseExtensionFilter(
+        string? includeExtensions,
+        out (bool IncludeAll, HashSet<string> Extensions) filter)
     {
         var raw = string.IsNullOrWhiteSpace(includeExtensions) ? ".cs" : includeExtensions.Trim();
-        if (string.Equals(raw, "*", StringComparison.Ordinal))
+        filter = (raw == "*", new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        if (filter.IncludeAll)
         {
-            return (true, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            return true;
         }
 
+        // Path.GetExtension returns only the final suffix. Passing an unvalidated name or glob to
+        // the managed walk can silently exclude every file. See docs/field-feedback-2026-12/search.md.
         var values = raw.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (values.Length == 0)
-        {
-            values = [".cs"];
-        }
-
-        var extensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var value in values)
         {
-            var normalized = value.Length > 0 && value[0] == '.' ? value : "." + value;
-            extensions.Add(normalized);
+            var suffix = value.StartsWith("*.", StringComparison.Ordinal) ? value[2..]
+                : value.StartsWith('.') ? value[1..] : value;
+            if (suffix.Length == 0 || suffix.AsSpan().ContainsAny(".*?[]{}\\/\"<>|:") || suffix.Any(char.IsControl))
+            {
+                return false;
+            }
+
+            filter.Extensions.Add("." + suffix);
         }
 
-        return (false, extensions);
+        return filter.Extensions.Count > 0;
     }
 
     [McpServerTool(Name = "apply_patch", Title = "ApplyPatch")]

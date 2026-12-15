@@ -63,7 +63,7 @@ public sealed class WpfTemporaryProjectCallbackTests
         var session = manager.StartDiskWatcherSessionForTests([]);
         manager.NotifyDiskWatcherChange(session, Change(Path.Combine(Path.GetTempPath(), name)));
         Assert.True(manager.ProjectGraphStale);
-        Assert.Contains("changed on disk", manager.GetProjectGraphStaleHint());
+        Assert.Contains("Project graph inputs may have changed.", manager.GetProjectGraphStaleHint());
     }
 
     [Theory]

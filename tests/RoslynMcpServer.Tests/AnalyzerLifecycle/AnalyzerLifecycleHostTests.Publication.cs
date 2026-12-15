@@ -281,11 +281,11 @@ public sealed partial class AnalyzerLifecycleHostTests
         Assert.True(response.ProjectGraphStale, "Expected composition-stale after flush.");
         Assert.False(string.IsNullOrWhiteSpace(response.ProjectGraphStaleHint));
         Assert.Contains(
-            "appeared or disappeared outside the loaded workspace snapshot",
+            "Project membership may have changed.",
             response.ProjectGraphStaleHint,
             StringComparison.Ordinal);
         Assert.DoesNotContain(
-            "`.csproj` / `.sln` / `Directory.Build.props` changed on disk",
+            "Project graph inputs may have changed.",
             response.ProjectGraphStaleHint,
             StringComparison.Ordinal);
     }

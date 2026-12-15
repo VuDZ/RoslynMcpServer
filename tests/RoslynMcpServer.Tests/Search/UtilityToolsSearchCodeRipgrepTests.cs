@@ -84,6 +84,22 @@ public sealed class UtilityToolsSearchCodeRipgrepTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Extension_globs_ignore_case_independently_of_text_matching(bool caseSensitive)
+    {
+        var arguments = RipgrepRunner.BuildSharedArgumentPrefix(
+            "Example",
+            useRegex: false,
+            caseSensitive: caseSensitive,
+            includeAllExtensions: false,
+            extensions: [".CS"]);
+
+        Assert.Contains(" --iglob *.CS ", arguments, StringComparison.Ordinal);
+        Assert.DoesNotContain(" --glob ", arguments, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TryParseMatchLine_formats_to_managed_output()
     {
