@@ -17,7 +17,7 @@ public sealed class WorkspaceLoadDiagnosticsReporterTests
 
         var report = WorkspaceLoadDiagnosticsReporter.FormatFailure("App.sln", 138, published: true, diagnostics);
 
-        Assert.Contains("incomplete graph, semantic queries available", report, StringComparison.Ordinal);
+        Assert.StartsWith("## Workspace loaded with errors (incomplete graph, semantic queries available)", report, StringComparison.Ordinal);
         Assert.Contains("**Projects opened:** 138", report, StringComparison.Ordinal);
         Assert.Contains("2 blocking, 2000 warnings", report, StringComparison.Ordinal);
         Assert.Contains("A.vcxproj", report, StringComparison.Ordinal);

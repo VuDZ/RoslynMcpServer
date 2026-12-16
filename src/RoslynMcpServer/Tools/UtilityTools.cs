@@ -31,6 +31,8 @@ public sealed class UtilityTools
         ".vs"
     };
 
+    internal TimeProvider SearchClock { get; init; } = TimeProvider.System;
+
     public UtilityTools(ILogger<UtilityTools> logger, SolutionManager solutionManager)
     {
         _logger = logger;
@@ -274,7 +276,7 @@ public sealed class UtilityTools
     [Description("Lists files and directories as a tree, skipping bin, obj, .git, and .vs.")]
     public Task<string> ListDirectoryTree(
         [Description("Root directory to list.")] string directoryPath,
-        [Description("Maximum recursion depth.")] int maxDepth = 2,
+        [Description("Depth 0 lists only the root. Use 1 for immediate files and directories.")] int maxDepth = 2,
         CancellationToken cancellationToken = default)
     {
         _ = cancellationToken;
@@ -530,23 +532,24 @@ public sealed class UtilityTools
 
     [McpServerTool(Name = "search_code", Title = "SearchCode")]
     [Description(
-        "Text-searches source files (managed walk by default). No workspace required. Default .cs, case-insensitive. "
-        + "Omit directoryPath for loaded file dir + external project dirs. "
-        + "useRipgrep=true uses rg only (path / jsonc / PATH); missing rg errors only then. "
-        + "Not for symbol declarations — use find_symbol_definition.")]
+        "Text search on disk. Defaults to managed, case-insensitive .cs search. "
+        + "Default scope includes linked sources. Limit 500 matches. "
+        + "useRipgrep=true requires rg. "
+        + "For declarations use find_symbol_definition.")]
     public async Task<string> SearchCode(
         [Description("Search text, or a regex when useRegex is true.")] string pattern,
-        [Description("Root directory. Omit to scan loaded file directory and external project dirs (or process CWD).")] string? directoryPath = null,
+        [Description("Root directory. Omit for workspace and project directories plus linked sources, or process CWD without a workspace.")] string? directoryPath = null,
         [Description("Comma-separated extensions (cs, .cs, *.cs). Use * alone for all files. No file names or other masks.")] string? includeExtensions = ".cs",
         [Description("Regex when true (.NET managed walk; ripgrep/Rust when useRipgrep is true).")] bool useRegex = false,
         [Description("When true, matching is case-sensitive.")] bool caseSensitive = false,
-        [Description("Max matched lines. Omit → 50 / ROSLYN_MCP_MAX_RESULTS / RoslynMcp.jsonc max-results.")]
+        [Description("Max matched lines, clamped to 1–500. Omit → 50 / ROSLYN_MCP_MAX_RESULTS / RoslynMcp.jsonc max-results.")]
         int? maxResults = null,
         [Description("Maximum scan time in seconds. 0 disables timeout.")] int maxScanSeconds = 20,
         [Description("When true, ripgrep only (no managed fallback). Default false; PATH not probed.")] bool useRipgrep = false,
         [Description("Full path to rg/rg.exe. Only with useRipgrep=true; else ignored. Else jsonc ripgrep-path or PATH.")] string? ripgrepPath = null,
         CancellationToken cancellationToken = default)
     {
+        CodeSearchSession? session = null;
         try
         {
             if (string.IsNullOrWhiteSpace(pattern))
@@ -557,11 +560,6 @@ public sealed class UtilityTools
             var resolvedMaxResults = NavigationListingHelper.ResolveMaxResults(
                 maxResults,
                 _solutionManager.FileSettings.MaxResults);
-
-            if (resolvedMaxResults <= 0)
-            {
-                return ToolTelemetry.TraceFailureAndReturn(nameof(SearchCode), "Error: `maxResults` must be greater than 0.");
-            }
 
             var unusedRipgrepPathNote = !useRipgrep && !string.IsNullOrWhiteSpace(ripgrepPath)
                 ? "Note: ripgrepPath was ignored because useRipgrep is false."
@@ -575,7 +573,27 @@ public sealed class UtilityTools
                     + "or * alone for all files. File names and other masks are unsupported.");
             }
 
-            var candidateRoots = ResolveSearchRootDirectories(directoryPath);
+            var solution = string.IsNullOrWhiteSpace(directoryPath) ? _solutionManager.GetCurrentSolution() : null;
+            var candidateRoots = ResolveSearchRoots(
+                directoryPath,
+                _solutionManager.GetLoadedWorkspacePath(),
+                solution?.Projects.Select(static project => project.FilePath),
+                Environment.CurrentDirectory);
+
+            if (!string.IsNullOrWhiteSpace(directoryPath) && File.Exists(candidateRoots[0]))
+            {
+                return ToolTelemetry.TraceFailureAndReturn(
+                    nameof(SearchCode),
+                    $"Error: `directoryPath` points to a file: `{candidateRoots[0]}`. "
+                    + $"Pass its containing directory `{Path.GetDirectoryName(candidateRoots[0])}` or use get_file_content.");
+            }
+
+            session = new CodeSearchSession(
+                candidateRoots,
+                ExcludedDirectories,
+                extensionFilter,
+                maxScanSeconds,
+                SearchClock);
             var existingRoots = new List<string>(candidateRoots.Count);
             foreach (var root in candidateRoots)
             {
@@ -585,10 +603,27 @@ public sealed class UtilityTools
                     continue;
                 }
 
-                _logger.LogWarning("SearchCode missing root: {RootDirectory}", root);
+                _logger.LogWarning("SearchCode missing root: scanId={ScanId} root={RootDirectory}", session.Id, root);
             }
 
-            if (existingRoots.Count == 0)
+            // A loaded snapshot can still point to readable linked sources after its project directory moves.
+            if (solution is not null)
+            {
+                session.IncludeLinkedSources(solution, cancellationToken);
+                if (session.Expired)
+                {
+                    _logger.LogWarning(
+                        "SearchCode timed out during linked source discovery: scanId={ScanId} elapsedMs={ElapsedMs}",
+                        session.Id,
+                        (long)session.Elapsed.TotalMilliseconds);
+                    return ToolTelemetry.TraceFailureAndReturn(
+                        nameof(SearchCode),
+                        $"[!] Search timed out after {maxScanSeconds}s. Results are partial. "
+                        + "Linked source discovery did not finish in time. Absence is inconclusive.");
+                }
+            }
+
+            if (existingRoots.Count == 0 && session.LinkedFiles.Count == 0)
             {
                 var missingDisplay = FormatRootsForDisplay(candidateRoots);
                 return ToolTelemetry.TraceFailureAndReturn(
@@ -596,13 +631,21 @@ public sealed class UtilityTools
                     $"Error: Directory not found: {missingDisplay}");
             }
 
+            var rootsDisplay = FormatRootsForDisplay(candidateRoots);
+            if (session.LinkedFiles.Count > 0)
+            {
+                rootsDisplay += $" and {session.LinkedFiles.Count} linked source file(s) outside those directories";
+            }
+
+            var matchMode = MatchMode(useRegex, caseSensitive, maxResults, resolvedMaxResults);
             if (useRipgrep)
             {
                 return await SearchCodeWithRipgrepAsync(
                         pattern,
+                        session,
                         existingRoots,
-                        FormatRootsForDisplay(existingRoots),
-                        extensionFilter,
+                        rootsDisplay,
+                        matchMode,
                         useRegex,
                         caseSensitive,
                         resolvedMaxResults,
@@ -614,9 +657,9 @@ public sealed class UtilityTools
 
             return SearchCodeManagedWalk(
                 pattern,
-                candidateRoots,
-                FormatRootsForDisplay(candidateRoots),
-                extensionFilter,
+                session,
+                rootsDisplay,
+                matchMode,
                 useRegex,
                 caseSensitive,
                 resolvedMaxResults,
@@ -626,11 +669,17 @@ public sealed class UtilityTools
         }
         catch (OperationCanceledException)
         {
+            _logger.LogInformation("SearchCode cancelled: scanId={ScanId}", session?.Id);
             return ToolTelemetry.TraceFailureAndReturn(nameof(SearchCode), "SearchCode was cancelled.");
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "SearchCode failed for pattern {Pattern} in {DirectoryPath}", pattern, directoryPath);
+            _logger.LogError(
+                ex,
+                "SearchCode failed: scanId={ScanId} pattern={Pattern} directory={DirectoryPath}",
+                session?.Id,
+                pattern,
+                directoryPath);
             return ToolTelemetry.TraceFailureAndReturn(nameof(SearchCode), $"Error: {ex.Message}");
         }
     }
@@ -639,7 +688,7 @@ public sealed class UtilityTools
         ManagedCodeSearch scan,
         string pattern,
         string rootsDisplay,
-        bool useRegex,
+        string matchMode,
         int maxScanSeconds)
     {
         var result = new StringBuilder();
@@ -684,7 +733,7 @@ public sealed class UtilityTools
             result.AppendLine($"No matches found for `{pattern}` in {rootsDisplay}.");
         }
 
-        result.AppendLine(MatchMode(useRegex));
+        result.AppendLine(matchMode);
         result.AppendLine($"Scanned files: {scan.FilesScanned}.");
         result.AppendLine();
         foreach (var match in scan.Matches)
@@ -697,9 +746,10 @@ public sealed class UtilityTools
 
     private async Task<string> SearchCodeWithRipgrepAsync(
         string pattern,
+        CodeSearchSession session,
         IReadOnlyList<string> existingRoots,
         string rootsDisplay,
-        (bool IncludeAll, HashSet<string> Extensions) extensionFilter,
+        string matchMode,
         bool useRegex,
         bool caseSensitive,
         int resolvedMaxResults,
@@ -710,13 +760,15 @@ public sealed class UtilityTools
         var binary = RipgrepRunner.ResolveBinary(ripgrepPath, _solutionManager.FileSettings.RipgrepPath);
         if (string.IsNullOrWhiteSpace(binary))
         {
+            _logger.LogWarning("SearchCode ripgrep unavailable: scanId={ScanId}", session.Id);
             return ToolTelemetry.TraceFailureAndReturn(
                 nameof(SearchCode),
                 "Error: useRipgrep is enabled but rg was not found. Omit useRipgrep (or set it to false) to use the ordinary managed file walk.");
         }
 
         _logger.LogInformation(
-            "SearchCode ripgrep started: pattern={Pattern} roots={Roots} binary={Binary} useRegex={UseRegex} caseSensitive={CaseSensitive} maxResults={MaxResults} maxScanSeconds={MaxScanSeconds}",
+            "SearchCode ripgrep started: scanId={ScanId} pattern={Pattern} roots={Roots} binary={Binary} useRegex={UseRegex} caseSensitive={CaseSensitive} maxResults={MaxResults} maxScanSeconds={MaxScanSeconds}",
+            session.Id,
             pattern,
             rootsDisplay,
             binary,
@@ -725,23 +777,44 @@ public sealed class UtilityTools
             resolvedMaxResults,
             maxScanSeconds);
 
-        TimeSpan? timeout = maxScanSeconds > 0 ? TimeSpan.FromSeconds(maxScanSeconds) : null;
         var run = await RipgrepRunner.RunAsync(
                 binary,
+                session,
                 existingRoots,
                 pattern,
                 useRegex,
                 caseSensitive,
-                extensionFilter.IncludeAll,
-                extensionFilter.Extensions,
                 resolvedMaxResults,
-                timeout,
                 cancellationToken)
             .ConfigureAwait(false);
+
+        var skippedRoots = session.Roots.Count - existingRoots.Count;
+        var incomplete = skippedRoots > 0 || run.SkippedLinkedDirectories > 0;
+        _logger.LogInformation(
+            "SearchCode ripgrep completed: scanId={ScanId} pattern={Pattern} roots={Roots} matches={Matches} timedOut={TimedOut} cancelled={Cancelled} skippedRoots={SkippedRoots} skippedLinkedDirectories={SkippedLinkedDirectories} exit={ExitCode} elapsedMs={ElapsedMs}",
+            session.Id,
+            pattern,
+            rootsDisplay,
+            run.Matches.Count,
+            run.TimedOut,
+            run.Cancelled,
+            skippedRoots,
+            run.SkippedLinkedDirectories,
+            run.ExitCode,
+            (long)session.Elapsed.TotalMilliseconds);
 
         if (run.Cancelled)
         {
             return ToolTelemetry.TraceFailureAndReturn(nameof(SearchCode), "SearchCode was cancelled.");
+        }
+
+        var header = "Search engine: ripgrep (hidden and gitignored files may have been skipped)."
+            + Environment.NewLine + matchMode + Environment.NewLine;
+        if (incomplete)
+        {
+            header += $"[!] Results are partial. Unavailable search roots: {skippedRoots}. "
+                + $"Linked paths skipped because they are directories: {run.SkippedLinkedDirectories}."
+                + Environment.NewLine;
         }
 
         // rg exit 2 is an error; 0 = matches, 1 = no matches.
@@ -750,11 +823,9 @@ public sealed class UtilityTools
             var detail = string.IsNullOrWhiteSpace(run.StdErr) ? $"exit code {run.ExitCode}" : run.StdErr.Trim();
             return ToolTelemetry.TraceFailureAndReturn(
                 nameof(SearchCode),
-                $"Error: ripgrep failed ({detail}). Omit useRipgrep to use the ordinary managed file walk.");
+                header + $"Error: ripgrep failed ({detail}). Omit useRipgrep to use the ordinary managed file walk.");
         }
 
-        var header = "Search engine: ripgrep (hidden and gitignored files may have been skipped)."
-            + Environment.NewLine + MatchMode(useRegex) + Environment.NewLine;
         if (run.Matches.Count == 0)
         {
             if (run.TimedOut)
@@ -762,6 +833,13 @@ public sealed class UtilityTools
                 return ToolTelemetry.TraceFailureAndReturn(
                     nameof(SearchCode),
                     header + $"[!] Search timed out after {maxScanSeconds}s. No matches observed. Results are partial.");
+            }
+
+            if (incomplete)
+            {
+                return ToolTelemetry.TraceFailureAndReturn(
+                    nameof(SearchCode),
+                    header + $"No matches observed for `{pattern}` in {rootsDisplay}. Absence is inconclusive.");
             }
 
             return ToolTelemetry.TraceAndReturn(
@@ -792,27 +870,27 @@ public sealed class UtilityTools
             result.AppendLine(RipgrepRunner.FormatManagedMatch(match));
         }
 
-        _logger.LogInformation(
-            "SearchCode ripgrep completed: pattern={Pattern} roots={Roots} matches={Matches} timedOut={TimedOut} exit={ExitCode}",
-            pattern,
-            rootsDisplay,
-            run.Matches.Count,
-            run.TimedOut,
-            run.ExitCode);
-
         return ToolTelemetry.TraceAndReturn(
             nameof(SearchCode),
             result.ToString().TrimEnd(),
-            success: !run.TimedOut && (run.MaxResultsReached || run.ExitCode < 2));
+            success: !incomplete && !run.TimedOut && (run.MaxResultsReached || run.ExitCode < 2));
     }
 
-    private static string MatchMode(bool useRegex) => useRegex ? "Match mode: regex." : "Match mode: literal.";
+    private static string MatchMode(bool useRegex, bool caseSensitive, int? requested, int effective)
+    {
+        var mode = useRegex ? "regex" : "literal";
+        var casing = caseSensitive ? "case-sensitive" : "case-insensitive";
+        var limit = requested.HasValue && requested.Value != effective
+            ? $"maxResults: {effective} (clamped from {requested})."
+            : $"maxResults: {effective}.";
+        return $"Match mode: {mode}. Matching is {casing}. {limit}";
+    }
 
     private string SearchCodeManagedWalk(
         string pattern,
-        IReadOnlyList<string> roots,
+        CodeSearchSession session,
         string rootsDisplay,
-        (bool IncludeAll, HashSet<string> Extensions) extensionFilter,
+        string matchMode,
         bool useRegex,
         bool caseSensitive,
         int resolvedMaxResults,
@@ -836,12 +914,14 @@ public sealed class UtilityTools
             }
             catch (ArgumentException ex)
             {
+                _logger.LogWarning("SearchCode invalid regex: scanId={ScanId}", session.Id);
                 return ToolTelemetry.TraceFailureAndReturn(nameof(SearchCode), $"Error: Invalid regex pattern: {ex.Message}");
             }
         }
 
         _logger.LogInformation(
-            "SearchCode started: pattern={Pattern} roots={Roots} useRegex={UseRegex} caseSensitive={CaseSensitive} maxResults={MaxResults} maxScanSeconds={MaxScanSeconds}",
+            "SearchCode started: scanId={ScanId} pattern={Pattern} roots={Roots} useRegex={UseRegex} caseSensitive={CaseSensitive} maxResults={MaxResults} maxScanSeconds={MaxScanSeconds}",
+            session.Id,
             pattern,
             rootsDisplay,
             useRegex,
@@ -849,25 +929,20 @@ public sealed class UtilityTools
             resolvedMaxResults,
             maxScanSeconds);
         _logger.LogInformation(
-            "SearchCode filter: includeExtensions={IncludeExtensions}",
-            extensionFilter.IncludeAll ? "*" : string.Join(",", extensionFilter.Extensions.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)));
+            "SearchCode filter: scanId={ScanId} includeExtensions={IncludeExtensions}",
+            session.Id,
+            session.Filter.IncludeAll ? "*" : string.Join(",", session.Filter.Extensions.Order(StringComparer.OrdinalIgnoreCase)));
 
         var scan = new ManagedCodeSearch(
             _logger,
+            session,
             resolvedMaxResults,
-            maxScanSeconds,
-            line => regex is null ? line.Contains(pattern, comparison) : regex.IsMatch(line),
-            TimeProvider.System);
-        scan.Scan(
-            roots,
-            ExcludedDirectories,
-            extensionFilter,
-            Directory.EnumerateFiles,
-            File.ReadLines,
-            cancellationToken);
+            line => regex is null ? line.Contains(pattern, comparison) : regex.IsMatch(line));
+        scan.Scan(Directory.EnumerateFiles, File.ReadLines, cancellationToken);
 
         _logger.LogInformation(
-            "SearchCode completed: pattern={Pattern} roots={Roots} matches={Matches} scanned={FilesScanned} timedOut={TimedOut} fileErrors={FileErrors} directoryErrors={DirectoryErrors} elapsedMs={ElapsedMs}",
+            "SearchCode completed: scanId={ScanId} pattern={Pattern} roots={Roots} matches={Matches} scanned={FilesScanned} timedOut={TimedOut} fileErrors={FileErrors} directoryErrors={DirectoryErrors} directories={Directories} enumerated={FilesEnumerated} traversalMs={TraversalMs} readMs={ReadMs} elapsedMs={ElapsedMs}",
+            session.Id,
             pattern,
             rootsDisplay,
             scan.Matches.Count,
@@ -875,9 +950,13 @@ public sealed class UtilityTools
             scan.TimedOut,
             scan.FileReadErrors,
             scan.DirectoryEnumerationErrors,
-            (long)scan.Elapsed.TotalMilliseconds);
+            scan.DirectoriesVisited,
+            scan.FilesEnumerated,
+            (long)scan.TraversalTime.TotalMilliseconds,
+            (long)scan.ReadingTime.TotalMilliseconds,
+            (long)session.Elapsed.TotalMilliseconds);
 
-        var report = FormatManagedSearch(scan, pattern, rootsDisplay, useRegex, maxScanSeconds);
+        var report = FormatManagedSearch(scan, pattern, rootsDisplay, matchMode, maxScanSeconds);
         if (unusedRipgrepPathNote is not null)
         {
             report = unusedRipgrepPathNote + Environment.NewLine + report;
@@ -912,23 +991,6 @@ public sealed class UtilityTools
             ? Environment.CurrentDirectory
             : processCurrentDirectory;
         return [Path.GetFullPath(fallback)];
-    }
-
-    private IReadOnlyList<string> ResolveSearchRootDirectories(string? directoryPath)
-    {
-        var loadedFilePath = _solutionManager.GetLoadedWorkspacePath();
-        IEnumerable<string?>? projectFilePaths = null;
-        var solution = _solutionManager.GetCurrentSolution();
-        if (solution is not null)
-        {
-            projectFilePaths = solution.Projects.Select(static project => project.FilePath);
-        }
-
-        return ResolveSearchRoots(
-            directoryPath,
-            loadedFilePath,
-            projectFilePaths,
-            Environment.CurrentDirectory);
     }
 
     private static string FormatRootsForDisplay(IReadOnlyList<string> roots)

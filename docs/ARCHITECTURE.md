@@ -173,7 +173,7 @@ ILSpy-backed tools resolve an exact assembly file from an explicit path, loaded 
 
 Tools return human-readable Markdown rather than raw compiler or process logs. Parsers classify MSBuild, NuGet, workspace-load, and VSTest output, while fallbacks include bounded head/tail excerpts when a known format cannot be recognized.
 
-`get_mcp_server_info` reports the current server process working set and the number of successful physical workspace loads since server start. A cache hit preserves the count. `reset_workspace` clears the loaded workspace and preserves the count.
+`get_mcp_server_info` reports the current server process working set and the number of physical loads that published a nonempty workspace without blocking diagnostics since server start. An incomplete workspace can still answer semantic queries. A cache hit preserves the count. `reset_workspace` clears the loaded workspace and preserves the count.
 
 Serilog writes rolling files under the server's per-user state directory, or `ROSLYN_MCP_LOG_DIR` when set:
 

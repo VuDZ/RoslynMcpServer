@@ -31,13 +31,8 @@ internal static class DefinitionLocationFormatter
             var projects = group
                 .Select(item => solution.GetDocument(item.Location?.SourceTree)?.Project)
                 .OfType<Project>()
-                .DistinctBy(project => project.Id)
-                .GroupBy(project => project.Name, StringComparer.Ordinal)
-                .SelectMany(byName => byName.Select(project => byName.Count() == 1
-                    ? project.Name
-                    : $"{project.Name} ({project.FilePath ?? project.Id.ToString()})"))
-                .Order(StringComparer.Ordinal);
-            var projectNames = string.Join(", ", projects);
+                .DistinctBy(project => project.Id);
+            var projectNames = NavigationListingHelper.FormatProjects(projects);
             if (projectNames.Length == 0)
             {
                 projectNames = $"(unknown project, assembly {first.Symbol.ContainingAssembly?.Name ?? "unknown"})";

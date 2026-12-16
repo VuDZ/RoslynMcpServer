@@ -184,7 +184,7 @@ Set-Location C:/src/YourApp
 | `runtime` | `run`, список тестов, сырой `dotnet` | 3 |
 | `operations` | логи, scratchpad, stop | 4 |
 
-`list_tool_groups` / `get_tool_help` / `enable_tool_group` — Markdown-справка и runtime-включение. `tools/list` остаётся JSON Schema. Если клиент не обновляет список после `tools/list_changed`, перезапустите с `ROSLYN_MCP_TOOL_GROUPS=<group>`. Компактный `tools/list` в UTF-8 занимает **48 018 байт для 55 инструментов full** и **21 204 байт для 16 инструментов lite**.
+`list_tool_groups` / `get_tool_help` / `enable_tool_group` — Markdown-справка и runtime-включение. `tools/list` остаётся JSON Schema. Если клиент не обновляет список после `tools/list_changed`, перезапустите с `ROSLYN_MCP_TOOL_GROUPS=<group>`. Компактный `tools/list` в UTF-8 занимает **47 826 байт для 55 инструментов full** и **21 073 байт для 16 инструментов lite**.
 
 ## Cursor: как заставить агента реально вызывать tools
 

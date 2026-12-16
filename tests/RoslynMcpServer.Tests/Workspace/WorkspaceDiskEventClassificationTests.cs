@@ -20,21 +20,22 @@ public sealed class WorkspaceDiskEventClassificationTests
         Assert.Contains("Membership check pending", manager.GetProjectGraphStaleDetails(), StringComparison.Ordinal);
 
         manager.ReconcileInputEvents();
-        var hint = manager.GetProjectGraphStaleHint();
-        Assert.Contains("membership may have changed", hint, StringComparison.Ordinal);
-        Assert.DoesNotContain("`.cs`", hint, StringComparison.Ordinal);
-        Assert.Contains("get_mcp_server_info", hint, StringComparison.Ordinal);
-        Assert.DoesNotContain(note, hint, StringComparison.Ordinal);
+        Assert.Null(manager.GetProjectGraphStaleHint());
+        Assert.True(manager.ProjectGraphStaleFromComposition);
 
         manager.NotifyDiskWatcherChange(session, Change(fixture.ProjectFile, WatcherChangeTypes.Changed));
         var details = manager.GetProjectGraphStaleDetails();
         Assert.Contains($"load `{manager.LoadSessionId}`", details, StringComparison.Ordinal);
-        Assert.Contains($"Possible membership change: Changed `{note}`", details, StringComparison.Ordinal);
+        Assert.Contains($"Unindexed file activity: Changed `{note}`", details, StringComparison.Ordinal);
         Assert.Contains($"Project graph: Changed `{fixture.ProjectFile}`", details, StringComparison.Ordinal);
 
         manager.NotifyDiskWatcherChange(session, Change(fixture.OtherProject, WatcherChangeTypes.Created));
-        manager.NotifyDiskWatcherChange(session, Change(fixture.FreshPath, WatcherChangeTypes.Created));
         Assert.Equal(details, manager.GetProjectGraphStaleDetails());
+        Assert.DoesNotContain("membership may also", manager.GetProjectGraphStaleHint(), StringComparison.Ordinal);
+
+        manager.NotifyDiskWatcherChange(session, Change(fixture.FreshPath, WatcherChangeTypes.Created));
+        Assert.Contains(fixture.FreshPath, manager.GetProjectGraphStaleDetails(), StringComparison.Ordinal);
+        Assert.Contains("membership may also", manager.GetProjectGraphStaleHint(), StringComparison.Ordinal);
 
         await manager.ClearWorkspaceAsync();
         Assert.Null(manager.GetProjectGraphStaleDetails());
@@ -44,6 +45,58 @@ public sealed class WorkspaceDiskEventClassificationTests
         manager.NotifyDiskWatcherChange(next, Change(fixture.OtherProject, WatcherChangeTypes.Created));
         Assert.Contains(fixture.OtherProject, manager.GetProjectGraphStaleDetails(), StringComparison.Ordinal);
         Assert.DoesNotContain(note, manager.GetProjectGraphStaleDetails(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Unindexed_file_activity_preserves_invalidation_and_does_not_hide_source_events(bool resourceFirst)
+    {
+        using var fixture = MapFixture.Create();
+        var manager = fixture.Manager;
+        var session = fixture.Publish();
+        var resource = Path.Combine(fixture.ProjectDirectory, "Icon.svg");
+        File.WriteAllText(resource, "<svg/>");
+        File.WriteAllText(fixture.FreshPath, "class Fresh {}");
+
+        if (!resourceFirst)
+        {
+            manager.NotifyDiskWatcherChange(session, Change(fixture.FreshPath, WatcherChangeTypes.Created));
+        }
+
+        manager.NotifyDiskWatcherChange(session, Change(resource, WatcherChangeTypes.Changed));
+        manager.ReconcileInputEvents();
+
+        Assert.True(manager.ProjectGraphStale);
+        Assert.Contains(session.CompositionPaths, path => Same(path, resource));
+        if (resourceFirst)
+        {
+            Assert.Equal("Symbol", manager.WithDiskSyncNotes("Symbol"));
+            manager.NotifyDiskWatcherChange(session, Change(fixture.FreshPath, WatcherChangeTypes.Created));
+        }
+
+        var details = manager.GetProjectGraphStaleDetails();
+        Assert.Contains($"Unindexed file activity: Changed `{resource}`", details, StringComparison.Ordinal);
+        Assert.Contains($"Possible membership change: Created `{fixture.FreshPath}`", details, StringComparison.Ordinal);
+        var hint = manager.WithDiskSyncNotes("Symbol");
+        Assert.Contains("membership may have changed", hint, StringComparison.Ordinal);
+        Assert.Contains("get_mcp_server_info", hint, StringComparison.Ordinal);
+        Assert.DoesNotContain(resource, hint, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Deferred_change_does_not_mask_creation_of_the_same_file()
+    {
+        using var fixture = MapFixture.Create();
+        var session = fixture.Publish();
+        var path = Path.Combine(fixture.ProjectDirectory, "New.svg");
+        File.WriteAllText(path, "<svg/>");
+        fixture.Manager.NotifyDiskWatcherChange(session, Change(path, WatcherChangeTypes.Changed));
+        fixture.Manager.NotifyDiskWatcherChange(session, Change(path, WatcherChangeTypes.Created));
+        fixture.Manager.ReconcileInputEvents();
+
+        Assert.Contains($"Possible membership change: Created `{path}`", fixture.Manager.GetProjectGraphStaleDetails(), StringComparison.Ordinal);
+        Assert.NotNull(fixture.Manager.GetProjectGraphStaleHint());
     }
 
     [Fact]
@@ -203,14 +256,16 @@ public sealed class WorkspaceDiskEventClassificationTests
         Assert.True(fixture.Manager.ProjectGraphStaleFromComposition);
     }
 
-    [Fact]
-    public void Recreated_scratch_file_is_kept_as_possible_membership()
+    [Theory]
+    [InlineData(WatcherChangeTypes.Created)]
+    [InlineData(WatcherChangeTypes.Changed)]
+    public void Recreated_scratch_file_is_kept_as_possible_membership(WatcherChangeTypes firstEvent)
     {
         using var fixture = MapFixture.Create();
         var session = fixture.Publish();
         var temporary = Path.Combine(fixture.ProjectDirectory, "saveScratch");
         File.WriteAllText(temporary, "class Program { int Updated; }");
-        fixture.Manager.NotifyDiskWatcherChange(session, Change(temporary, WatcherChangeTypes.Created));
+        fixture.Manager.NotifyDiskWatcherChange(session, Change(temporary, firstEvent));
         File.Move(temporary, fixture.ProgramPath, overwrite: true);
         fixture.Manager.NotifyDiskWatcherRename(session,
             new RenamedEventArgs(WatcherChangeTypes.Renamed, fixture.ProjectDirectory, "Program.cs", "saveScratch"));
@@ -219,6 +274,9 @@ public sealed class WorkspaceDiskEventClassificationTests
         fixture.Manager.ReconcileInputEvents();
 
         Assert.True(fixture.Manager.ProjectGraphStaleFromComposition);
+        Assert.NotNull(fixture.Manager.GetProjectGraphStaleHint());
+        var cause = firstEvent == WatcherChangeTypes.Changed ? WatcherChangeTypes.Renamed : firstEvent;
+        Assert.Contains($"Possible membership change: {cause} `{temporary}`", fixture.Manager.GetProjectGraphStaleDetails(), StringComparison.Ordinal);
         Assert.Contains(session.CompositionPaths, path => Same(path, temporary));
     }
 

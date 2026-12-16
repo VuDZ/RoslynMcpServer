@@ -26,7 +26,8 @@ public static class ToolLogAnalyzer
             return "status=empty";
         }
 
-        if (text.Contains("## Workspace Load Failed", StringComparison.OrdinalIgnoreCase)
+        if (text.StartsWith(WorkspaceLoadDiagnosticsReporter.IncompleteLoadTitle, StringComparison.Ordinal)
+            || text.Contains("## Workspace Load Failed", StringComparison.OrdinalIgnoreCase)
             || text.Contains("## Build failed", StringComparison.OrdinalIgnoreCase))
         {
             return "status=failed";

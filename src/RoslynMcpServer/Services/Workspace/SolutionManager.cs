@@ -82,7 +82,7 @@ public sealed class SolutionManager
     internal bool ProjectGraphStaleFromGraphFile => _staleEvidence.GraphChanged;
 
     internal bool ProjectGraphStaleFromComposition =>
-        _diskWatcherSession?.HasUnsettledComposition == true || _staleEvidence.MembershipChanged;
+        HasMembershipSignal || _staleEvidence.UnindexedFileChanged;
 
     /// <summary>True when the last <see cref="LoadAsync"/> reused the existing workspace graph (cached load).</summary>
     internal bool LastLoadWasCacheHit { get; private set; }
@@ -90,7 +90,7 @@ public sealed class SolutionManager
     /// <summary>True when the last <see cref="LoadAsync"/> disposed and reopened the MSBuild graph.</summary>
     internal bool LastLoadReopenedGraph { get; private set; }
 
-    /// <summary>Physical loads that finished with a usable published workspace, including before a reset.</summary>
+    /// <summary>Physical loads that published a nonempty graph without blocking diagnostics, including before a reset.</summary>
     internal long SuccessfulPhysicalWorkspaceLoads => Interlocked.Read(ref _successfulPhysicalWorkspaceLoads);
 
     /// <summary>True when the last overlay prepare/refresh attempted analyzer file I/O.</summary>
@@ -239,6 +239,9 @@ public sealed class SolutionManager
     internal WorkspaceWriteResult? LastWriteResult { get; private set; }
 
     internal InProcessAnalyzerAssemblyLoader AnalyzerAssemblyLoader { get; } = new();
+
+    private bool HasMembershipSignal =>
+        _diskWatcherSession?.HasUnsettledComposition == true || _staleEvidence.MembershipChanged;
 
     public SolutionManager(
         ILogger<SolutionManager> logger,
@@ -764,7 +767,9 @@ public sealed class SolutionManager
     /// </summary>
     public string? GetProjectGraphStaleHint()
     {
-        var composition = ProjectGraphStaleFromComposition;
+        // Changed on an unindexed file alone cannot establish a topology change. Keep that evidence
+        // in server info and bypass the load cache without warning on every symbol query (RF-011).
+        var composition = HasMembershipSignal;
         var graphFile = ProjectGraphStaleFromGraphFile;
         if (!composition && !graphFile)
         {
@@ -3482,7 +3487,14 @@ public sealed class SolutionManager
 
         if (decision.CompositionStale && !recoverableSourceAbsence)
         {
-            _staleEvidence.NoteMembershipChange(canonical, (deferredEvent ?? changeType).ToString());
+            if (deferredEvent == WatcherChangeTypes.Changed)
+            {
+                _staleEvidence.NoteUnindexedFileChange(canonical);
+            }
+            else
+            {
+                _staleEvidence.NoteMembershipChange(canonical, (deferredEvent ?? changeType).ToString());
+            }
         }
 
         if (decision.DirtyUserSource)

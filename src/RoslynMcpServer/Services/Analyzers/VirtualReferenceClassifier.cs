@@ -74,20 +74,17 @@ internal static class VirtualReferenceClassifier
         var declaringType = ((IMethodSymbol)requestedSymbol).ContainingType
             ?? throw new InvalidOperationException("Applicable method has no containing type.");
 
+        // Classify each project before merging linked spans. The same receiver can have different types
+        // in two compilations, and a direct call in either one must survive directOnly.
         var kept = new List<ReferenceLocation>(locations.Count);
-        var virtualCount = 0;
-
+        var virtualDispatch = new List<ReferenceLocation>();
         foreach (var location in locations)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var kind = await ClassifyAsync(location, declaringType, cancellationToken).ConfigureAwait(false);
             if (kind == DispatchKind.Virtual)
             {
-                virtualCount++;
-                if (!directOnly)
-                {
-                    kept.Add(location);
-                }
+                virtualDispatch.Add(location);
             }
             else
             {
@@ -95,18 +92,16 @@ internal static class VirtualReferenceClassifier
             }
         }
 
-        if (!directOnly)
-        {
-            var note = virtualCount > 0
-                ? FormatVirtualDispatchNote(virtualCount, locations.Count)
-                : null;
-            return new ApplyResult(locations, note, Error: null);
-        }
-
-        var removed = virtualCount;
-        if (removed == 0)
+        if (virtualDispatch.Count == 0)
         {
             return new ApplyResult(locations, Note: null, Error: null);
+        }
+
+        var total = ReferenceSite.Count(locations);
+        if (!directOnly)
+        {
+            var note = FormatVirtualDispatchNote(ReferenceSite.Count(virtualDispatch), total);
+            return new ApplyResult(locations, note, Error: null);
         }
 
         if (kept.Count == 0)
@@ -114,13 +109,11 @@ internal static class VirtualReferenceClassifier
             return new ApplyResult(
                 Array.Empty<ReferenceLocation>(),
                 Note: null,
-                Error: FormatZeroRemainError(removed));
+                Error: FormatZeroRemainError(total));
         }
 
-        return new ApplyResult(
-            kept,
-            FormatFilteredNote(kept.Count, removed),
-            Error: null);
+        var directCount = ReferenceSite.Count(kept);
+        return new ApplyResult(kept, FormatFilteredNote(directCount, total - directCount), Error: null);
     }
 
     public static async Task<DispatchKind> ClassifyAsync(

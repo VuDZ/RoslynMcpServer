@@ -31,7 +31,7 @@ public sealed class NavigationToolsTests
         else
         {
             var (declarationLine, declarationColumn) = fixture.Position("Work(int value)");
-            Assert.Contains("Found 1 declaration symbol(s)", result, StringComparison.Ordinal);
+            Assert.Contains("Found 1 declaration entry", result, StringComparison.Ordinal);
             Assert.Contains($"  Line: {declarationLine}", result, StringComparison.Ordinal);
             Assert.Contains($"  Column: {declarationColumn}", result, StringComparison.Ordinal);
         }
@@ -60,7 +60,7 @@ public sealed class NavigationToolsTests
         }
         else
         {
-            Assert.Contains($"Found 1 declaration symbol(s) matching `{name}`", result, StringComparison.Ordinal);
+            Assert.Contains($"Found 1 declaration entry matching `{name}`", result, StringComparison.Ordinal);
             var (declarationLine, _) = fixture.Position(withLine ? "Work(int value)" : "Run()");
             Assert.Contains($"  Line: {declarationLine}", result, StringComparison.Ordinal);
         }
@@ -157,10 +157,12 @@ public sealed class NavigationToolsTests
         var all = await fixture.Tools.FindSymbolDefinition("State");
         Assert.Contains("Kind: Type (Class)", all, StringComparison.Ordinal);
         Assert.Contains("Kind: Property", all, StringComparison.Ordinal);
+        Assert.Contains("Use `symbolKind`", all, StringComparison.Ordinal);
         Assert.Contains("Projects: App", all, StringComparison.Ordinal);
 
         var type = await fixture.Tools.FindSymbolDefinition("State", symbolKind: "TYPE");
         Assert.Contains("Full name: Demo.State", type, StringComparison.Ordinal);
+        Assert.DoesNotContain("Use `symbolKind`", type, StringComparison.Ordinal);
         Assert.DoesNotContain("Kind: Property", type, StringComparison.Ordinal);
 
         var property = await fixture.Tools.FindSymbolDefinition("State", symbolKind: "property");
@@ -198,7 +200,7 @@ public sealed class NavigationToolsTests
             linkAdditionalSource: true);
 
         var result = await fixture.Tools.FindSymbolDefinition("Act", symbolKind: "method", maxResults: 1);
-        Assert.Contains("Found 4 declaration symbol(s)", result, StringComparison.Ordinal);
+        Assert.Contains("Found 2 declaration entries matching `Act` (4 Roslyn symbol(s))", result, StringComparison.Ordinal);
         Assert.Contains("Showing 1 of 2 location(s)", result, StringComparison.Ordinal);
         Assert.Contains("Projects: App, Linked", result, StringComparison.Ordinal);
         var cursor = result.Split('`').Single(part => Guid.TryParseExact(part, "N", out _));

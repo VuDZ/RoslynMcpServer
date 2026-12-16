@@ -11,6 +11,11 @@ internal sealed class WorkspaceStaleEvidence(Guid loadId)
 
     internal bool MembershipChanged => Volatile.Read(ref _membership) is not null;
 
+    internal bool UnindexedFileChanged => Volatile.Read(ref _unindexedFile) is not null;
+
+    internal void NoteUnindexedFileChange(string path) =>
+        RecordFirst(ref _unindexedFile, path, nameof(WatcherChangeTypes.Changed));
+
     internal void NoteGraphChange(string path, string eventKind) =>
         RecordFirst(ref _graph, path, eventKind);
 
@@ -21,7 +26,8 @@ internal sealed class WorkspaceStaleEvidence(Guid loadId)
     {
         var graph = Volatile.Read(ref _graph);
         var membership = Volatile.Read(ref _membership);
-        if (graph is null && membership is null && pending is null)
+        var unindexedFile = Volatile.Read(ref _unindexedFile);
+        if (graph is null && membership is null && unindexedFile is null && pending is null)
         {
             return null;
         }
@@ -39,6 +45,11 @@ internal sealed class WorkspaceStaleEvidence(Guid loadId)
         else if (pending is { } change)
         {
             lines.Add($"- Membership check pending: {change.Event} `{change.Path}`");
+        }
+
+        if (unindexedFile is not null)
+        {
+            lines.Add($"- Unindexed file activity: {unindexedFile}. MSBuild will recheck membership on reload.");
         }
 
         return string.Join(Environment.NewLine, lines);
@@ -59,4 +70,5 @@ internal sealed class WorkspaceStaleEvidence(Guid loadId)
 
     private Cause? _graph;
     private Cause? _membership;
+    private Cause? _unindexedFile;
 }

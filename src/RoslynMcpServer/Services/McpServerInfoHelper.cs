@@ -126,7 +126,7 @@ public static class McpServerInfoHelper
         if (successfulPhysicalWorkspaceLoads is { } loadCount)
         {
             sb.AppendLine($"- **Process working set:** {FormatProcessWorkingSet()}");
-            sb.AppendLine($"- **Successful physical workspace loads (since server start):** {loadCount}");
+            sb.AppendLine($"- **Physical workspace loads without blocking diagnostics (since server start):** {loadCount}");
         }
 
         AppendDiskWatchersSection(sb, diskWatchers);

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Text;
+using Microsoft.CodeAnalysis;
 
 namespace RoslynMcpServer.Services.Navigation;
 
@@ -256,6 +257,36 @@ internal static class NavigationListingHelper
     /// <summary>Explicit <paramref name="preview"/> wins; otherwise optional config <c>preview</c>; otherwise false.</summary>
     public static bool ResolvePreview(bool? preview, bool? configFallback = null)
         => preview ?? configFallback ?? false;
+
+    public static string? FormatReferenceProjects(Document document, IReadOnlyList<Project> projects)
+    {
+        var links = document.GetLinkedDocumentIds();
+        if (projects.Count == 1 && !links.Any())
+        {
+            return null;
+        }
+
+        // Conditional binding or directOnly can leave just one of two identically named projects.
+        // Check for collisions across the linked file, but display only the projects that matched.
+        var linkedProjects = links
+            .Select(id => document.Project.Solution.GetProject(id.ProjectId))
+            .OfType<Project>();
+        return FormatProjects(projects, linkedProjects);
+    }
+
+    public static string FormatProjects(IEnumerable<Project> projects, IEnumerable<Project>? linkedProjects = null)
+    {
+        var selected = projects.ToArray();
+        var byName = selected.Concat(linkedProjects ?? [])
+            .DistinctBy(project => project.Id)
+            .ToLookup(project => project.Name, StringComparer.Ordinal);
+        var names = selected
+            .Select(project => byName[project.Name].Count() == 1
+                ? project.Name
+                : $"{project.Name} ({project.FilePath ?? project.Id.ToString()})")
+            .Order(StringComparer.Ordinal);
+        return string.Join(", ", names);
+    }
 
     public static string FormatLocationLine(string path, int line1Based, int column1Based, string? previewSourceLine)
     {
