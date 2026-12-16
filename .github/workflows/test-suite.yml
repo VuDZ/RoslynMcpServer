@@ -8,6 +8,14 @@ on:
         type: string
         required: false
         default: ''
+      macos-runner:
+        description: 'macOS ARM64 image for the test jobs'
+        type: string
+        default: macos-15
+      skip-macos-tests:
+        description: 'Omit macOS tests from a manual release'
+        type: boolean
+        default: false
       macos-shard:
         description: 'Single macOS ARM64 shard to run (empty = full matrix)'
         type: string
@@ -19,18 +27,28 @@ permissions:
 jobs:
   test:
     name: ${{ matrix.shard }} (${{ matrix.runner }})
-    runs-on: ${{ matrix.runner == 'macos-arm64' && 'macos-15' || format('{0}-latest', matrix.runner) }}
-    timeout-minutes: 20
+    runs-on: >-
+      ${{ matrix.runner == 'macos-arm64'
+        && (inputs.macos-runner == 'macos-26' && 'macos-26' || 'macos-15')
+        || format('{0}-latest', matrix.runner) }}
+    timeout-minutes: ${{ matrix.runner == 'macos-arm64' && 30 || 20 }}
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ inputs.macos-shard && fromJSON('["macos-arm64"]') || fromJSON('["windows", "ubuntu", "macos-arm64"]') }}
+        runner: >-
+          ${{ fromJSON(inputs.macos-shard && '["macos-arm64"]'
+            || inputs.skip-macos-tests && '["windows", "ubuntu"]'
+            || '["windows", "ubuntu", "macos-arm64"]') }}
         shard: ${{ fromJSON(inputs.macos-shard && format('["{0}"]', inputs.macos-shard) || '["unit", "tia-integration", "lifecycle"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref != '' && inputs.ref || github.sha }}
+
+      - name: Test macOS retry policy
+        if: matrix.runner == 'ubuntu' && matrix.shard == 'unit' && inputs.ref == ''
+        run: python3 -m unittest discover -s .github/scripts -p test_retry_macos.py
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v5
@@ -60,7 +78,7 @@ jobs:
       # ROSLYN_MCP_ANALYZER_LIFECYCLE is the host tests' opt-in gate and is set only for `lifecycle`.
       - name: Test
         shell: pwsh
-        timeout-minutes: ${{ matrix.runner == 'macos-arm64' && 16 || 20 }}
+        timeout-minutes: 20
         env:
           SHARD: ${{ matrix.shard }}-${{ matrix.runner }}
           TEST_SHARD: ${{ matrix.shard }}

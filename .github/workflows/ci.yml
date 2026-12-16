@@ -6,6 +6,13 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: 'macOS ARM64 runner'
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
       macos-shard:
         description: 'macOS ARM64 shard to run'
         type: choice
@@ -22,4 +29,5 @@ jobs:
   tests:
     uses: ./.github/workflows/test-suite.yml
     with:
+      macos-runner: ${{ inputs.macos_runner || 'macos-15' }}
       macos-shard: ${{ inputs.macos-shard || '' }}

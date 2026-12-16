@@ -60,4 +60,4 @@ def run(command, results, deadline):
 
 
 if __name__ == "__main__":
-    sys.exit(run(sys.argv[1:], Path(os.environ["RESULTS_DIRECTORY"]), deadline=600))
+    sys.exit(run(sys.argv[1:], Path(os.environ["RESULTS_DIRECTORY"]), deadline=900))

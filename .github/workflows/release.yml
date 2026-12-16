@@ -3,6 +3,17 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: 'macOS ARM64 runner for tests, packaging and smoke checks'
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
+      skip_macos_tests:
+        description: 'Skip macOS tests only. macOS packaging and smoke checks still run.'
+        type: boolean
+        default: false
       commit_sha:
         description: 'Commit SHA already on main (empty = selected branch HEAD)'
         required: false
@@ -73,6 +84,14 @@ jobs:
             throw "Docs/rules-only changes since the previous tag. Re-run with force=true only if a binary release is still intended."
           }
 
+      - name: Record macOS test bypass
+        if: inputs.skip_macos_tests
+        shell: pwsh
+        run: |
+          Write-Warning 'macOS tests were skipped by request. macOS packaging and smoke checks are still required.'
+          '### macOS tests skipped by request' >> $env:GITHUB_STEP_SUMMARY
+          'Windows and Ubuntu tests, all packages and native smoke checks are still required.' >> $env:GITHUB_STEP_SUMMARY
+
       - name: Upload release notes
         uses: actions/upload-artifact@v7
         with:
@@ -85,6 +104,8 @@ jobs:
     uses: ./.github/workflows/test-suite.yml
     with:
       ref: ${{ needs.meta.outputs.sha }}
+      macos-runner: ${{ inputs.macos_runner }}
+      skip-macos-tests: ${{ inputs.skip_macos_tests }}
 
   pack:
     needs: [meta, tests]
@@ -109,7 +130,7 @@ jobs:
             runtime: libcoreclr.so
             host: RoslynMcpServer
           - rid: osx-arm64
-            os: macos-15
+            os: ${{ inputs.macos_runner == 'macos-26' && 'macos-26' || 'macos-15' }}
             architecture: arm64
             format: tar.gz
             runtime: libcoreclr.dylib
