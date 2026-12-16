@@ -533,20 +533,19 @@ public sealed class UtilityTools
     [McpServerTool(Name = "search_code", Title = "SearchCode")]
     [Description(
         "Text search on disk. Defaults to managed, case-insensitive .cs search. "
-        + "Default scope includes linked sources. Limit 500 matches. "
-        + "useRipgrep=true requires rg. "
         + "For declarations use find_symbol_definition.")]
     public async Task<string> SearchCode(
-        [Description("Search text, or a regex when useRegex is true.")] string pattern,
-        [Description("Root directory. Omit for workspace and project directories plus linked sources, or process CWD without a workspace.")] string? directoryPath = null,
-        [Description("Comma-separated extensions (cs, .cs, *.cs). Use * alone for all files. No file names or other masks.")] string? includeExtensions = ".cs",
-        [Description("Regex when true (.NET managed walk; ripgrep/Rust when useRipgrep is true).")] bool useRegex = false,
-        [Description("When true, matching is case-sensitive.")] bool caseSensitive = false,
-        [Description("Max matched lines, clamped to 1–500. Omit → 50 / ROSLYN_MCP_MAX_RESULTS / RoslynMcp.jsonc max-results.")]
-        int? maxResults = null,
-        [Description("Maximum scan time in seconds. 0 disables timeout.")] int maxScanSeconds = 20,
-        [Description("When true, ripgrep only (no managed fallback). Default false; PATH not probed.")] bool useRipgrep = false,
-        [Description("Full path to rg/rg.exe. Only with useRipgrep=true; else ignored. Else jsonc ripgrep-path or PATH.")] string? ripgrepPath = null,
+        [Description("Literal text or regex.")] string pattern,
+        [Description("Root. Omit for workspace and project directories plus linked sources, or CWD without a workspace.")] string? directoryPath = null,
+        [Description("Comma-separated extensions (cs, .cs, *.cs) or * alone for all files.")] string? includeExtensions = ".cs",
+        [Description("Use .NET regex or Rust regex with ripgrep.")] bool useRegex = false,
+        [Description("Match case.")] bool caseSensitive = false,
+        [Description("Matched lines, clamped to 1–500. Default 50 / ROSLYN_MCP_MAX_RESULTS / jsonc max-results.")] int? maxResults = null,
+        [Description("Scan timeout in seconds. 0 disables.")] int maxScanSeconds = 20,
+        [Description("Run rg only, without managed fallback.")] bool useRipgrep = false,
+        [Description("Full rg path for useRipgrep. Defaults to jsonc ripgrep-path or PATH.")] string? ripgrepPath = null,
+        [Description("Managed only. Extra directory names, comma-separated, case-insensitive.")] string? excludeDirectories = null,
+        [Description("Managed only. Run Git to skip ignored untracked files. Requires a worktree.")] bool respectGitIgnore = false,
         CancellationToken cancellationToken = default)
     {
         CodeSearchSession? session = null;
@@ -573,6 +572,20 @@ public sealed class UtilityTools
                     + "or * alone for all files. File names and other masks are unsupported.");
             }
 
+            if (useRipgrep && (excludeDirectories is not null || respectGitIgnore))
+            {
+                return ToolTelemetry.TraceFailureAndReturn(
+                    nameof(SearchCode),
+                    "Error: `excludeDirectories` and `respectGitIgnore` require the managed walk. Omit `useRipgrep`.");
+            }
+
+            if (!TryParseExcludedDirectories(excludeDirectories, out var exclusions))
+            {
+                return ToolTelemetry.TraceFailureAndReturn(
+                    nameof(SearchCode),
+                    "Error: Invalid `excludeDirectories`. Provide comma-separated directory names without paths or masks.");
+            }
+
             var solution = string.IsNullOrWhiteSpace(directoryPath) ? _solutionManager.GetCurrentSolution() : null;
             var candidateRoots = ResolveSearchRoots(
                 directoryPath,
@@ -590,7 +603,7 @@ public sealed class UtilityTools
 
             session = new CodeSearchSession(
                 candidateRoots,
-                ExcludedDirectories,
+                exclusions,
                 extensionFilter,
                 maxScanSeconds,
                 SearchClock);
@@ -631,6 +644,25 @@ public sealed class UtilityTools
                     $"Error: Directory not found: {missingDisplay}");
             }
 
+            if (respectGitIgnore)
+            {
+                var error = await session.ApplyGitIgnoreAsync(existingRoots, cancellationToken).ConfigureAwait(false);
+                if (session.Expired)
+                {
+                    return ToolTelemetry.TraceFailureAndReturn(
+                        nameof(SearchCode),
+                        $"[!] Search timed out after {maxScanSeconds}s. Results are partial. "
+                        + "Git filtering did not finish in time. Absence is inconclusive.");
+                }
+
+                if (error is not null)
+                {
+                    return ToolTelemetry.TraceFailureAndReturn(
+                        nameof(SearchCode),
+                        $"Error: Cannot apply `respectGitIgnore`. {error}");
+                }
+            }
+
             var rootsDisplay = FormatRootsForDisplay(candidateRoots);
             if (session.LinkedFiles.Count > 0)
             {
@@ -655,17 +687,18 @@ public sealed class UtilityTools
                     .ConfigureAwait(false);
             }
 
-            return SearchCodeManagedWalk(
-                pattern,
-                session,
-                rootsDisplay,
-                matchMode,
-                useRegex,
-                caseSensitive,
-                resolvedMaxResults,
-                maxScanSeconds,
-                unusedRipgrepPathNote,
-                cancellationToken);
+            return await SearchCodeManagedWalk(
+                    pattern,
+                    session,
+                    rootsDisplay,
+                    matchMode,
+                    useRegex,
+                    caseSensitive,
+                    resolvedMaxResults,
+                    maxScanSeconds,
+                    unusedRipgrepPathNote,
+                    cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -741,7 +774,7 @@ public sealed class UtilityTools
             result.AppendLine(match);
         }
 
-        return result.ToString().TrimEnd();
+        return result.ToString().TrimEnd('\r', '\n');
     }
 
     private async Task<string> SearchCodeWithRipgrepAsync(
@@ -886,7 +919,7 @@ public sealed class UtilityTools
         return $"Match mode: {mode}. Matching is {casing}. {limit}";
     }
 
-    private string SearchCodeManagedWalk(
+    private async Task<string> SearchCodeManagedWalk(
         string pattern,
         CodeSearchSession session,
         string rootsDisplay,
@@ -938,7 +971,7 @@ public sealed class UtilityTools
             session,
             resolvedMaxResults,
             line => regex is null ? line.Contains(pattern, comparison) : regex.IsMatch(line));
-        scan.Scan(Directory.EnumerateFiles, File.ReadLines, cancellationToken);
+        await scan.ScanAsync(cancellationToken).ConfigureAwait(false);
 
         _logger.LogInformation(
             "SearchCode completed: scanId={ScanId} pattern={Pattern} roots={Roots} matches={Matches} scanned={FilesScanned} timedOut={TimedOut} fileErrors={FileErrors} directoryErrors={DirectoryErrors} directories={Directories} enumerated={FilesEnumerated} traversalMs={TraversalMs} readMs={ReadMs} elapsedMs={ElapsedMs}",
@@ -1001,6 +1034,29 @@ public sealed class UtilityTools
         }
 
         return string.Join("; ", roots.Select(static root => $"`{root}`"));
+    }
+
+    private static bool TryParseExcludedDirectories(string? names, out IReadOnlySet<string> exclusions)
+    {
+        exclusions = ExcludedDirectories;
+        if (names is null)
+        {
+            return true;
+        }
+
+        var combined = new HashSet<string>(ExcludedDirectories, ExcludedDirectories.Comparer);
+        foreach (var name in names.Split(',', StringSplitOptions.TrimEntries))
+        {
+            if (name is "" or "." or ".." || name.AsSpan().ContainsAny("*?[]{}\\/\"<>|:") || name.Any(char.IsControl))
+            {
+                return false;
+            }
+
+            combined.Add(name);
+        }
+
+        exclusions = combined;
+        return true;
     }
 
     private static bool TryParseExtensionFilter(

@@ -178,8 +178,16 @@ public static class McpToolHelpCatalog
             },
             ["search_code"] = new()
             {
-                Workflow = "Omit directoryPath to search the workspace roots and linked sources. Supply a directory to restrict the search. The default managed walk ignores case unless caseSensitive=true. The result limit is capped at 500. Use cs, .cs or *.cs in extension lists, or * alone for all files. Pass useRipgrep=true to run rg only (no fallback).",
-                Pitfalls = "Not for finding where a symbol is declared — use find_symbol_definition. Managed walk skips bin, obj, .git, and .vs. Check scanned counts and partial warnings before concluding absence. Ripgrep may skip hidden and gitignored files.",
+                Workflow = "Omit directoryPath to search the workspace roots and linked sources. Supply a directory to restrict the search. "
+                    + "The managed walk ignores case unless caseSensitive=true. The result limit is capped at 500. "
+                    + "Use cs, .cs or *.cs in extension lists, or * alone for all files. "
+                    + "Use excludeDirectories to add comma-separated, case-insensitive child names to bin, obj, .git and .vs. "
+                    + "A root is entered even if its own name matches. Linked sources are checked against all ancestor names. "
+                    + "Set respectGitIgnore=true to run Git in each worktree. Nested rules and negations apply to untracked files. "
+                    + "Tracked files still qualify. Git rules apply even inside an explicit root and to linked files.",
+                Pitfalls = "Use find_symbol_definition for declarations. Git filtering requires Git on PATH and a worktree for each input. "
+                    + "Pass useRipgrep=true to run rg alone, without either managed filter. Ripgrep may skip hidden and gitignored files. "
+                    + "Check scanned counts and partial warnings before concluding absence.",
                 RelatedTools = ["find_symbol_definition", "find_usages"],
             },
             ["list_directory_tree"] = new()

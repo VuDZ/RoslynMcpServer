@@ -14,6 +14,7 @@
 
 | Тема | Канон | Статус |
 |---|---|---|
+| Производительность текстового поиска | [План search_code](search-performance/README.md) | 2026-12-16 — приняты локально обход, параллелизм, фильтры и чтение строк. [Проверка](search-performance/validation.md). [Спайк индекса](search-performance/trigram-results.md) принят отдельно без интеграции |
 | Поиск, состояние workspace и навигация | [field-feedback-2026-12/](field-feedback-2026-12/README.md) | 2026-12-15 — задачи 1–7 приняты локально для 1.7.4 после независимого ревью, проверки MCP и тестов Release. [Отчёт](field-feedback-2026-12/validation.md) |
 | Связанные исходники, навигация и состояние workspace | [Проверка 1.7.4](field-feedback-2026-12/follow-up/README.md) | 2026-12-16 — пять задач приняты локально для 1.7.5 после ревью и проверок Release. [Проверки](field-feedback-2026-12/follow-up/validation.md) |
 | Исправления по ревью проекта от 25 ноября | [project-review-2026-11-25/](project-review-2026-11-25/README.md) | 2026-11-25 — приняты [P1-49–P2-54](project-review-2026-11-25/evidence/tasks-49-54-validation.md) после независимого ревью и Release-проверки. Приняты [P1-47 и P2-48](project-review-2026-11-25/evidence/tasks-47-48-validation.md) и [44–46](project-review-2026-11-25/evidence/tasks-44-46-validation.md), подтверждены [36–43](project-review-2026-11-25/evidence/tasks-36-43-validation.md) и [28–35](project-review-2026-11-25/evidence/tasks-28-35-validation.md). FIX-19 заблокирована, три предложения по инструментам ожидают решения |

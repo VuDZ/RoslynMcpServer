@@ -575,10 +575,20 @@ Checkout discovery and status share a 180s deadline, with up to 3s for cleanup. 
 - `maxScanSeconds: int = 20`
 - `useRipgrep: bool = false` — when true, runs `rg` only (no managed-walk fallback). Missing `rg` is an error only with this flag.
 - `ripgrepPath: string? = null` — full path to `rg`/`rg.exe`; used only with `useRipgrep=true` (else ignored). Omit to use `RoslynMcp.jsonc` `ripgrep-path` or PATH.
+- `excludeDirectories: string? = null` adds comma-separated directory names for this managed search, for example `"artifacts,vendor"`. Empty entries, paths, `.`, `..` and wildcard patterns are invalid.
+- `respectGitIgnore: bool = false` asks Git to filter the managed search. Both options are incompatible with `useRipgrep: true`. Ripgrep uses its own ignore and hidden-file rules.
 
-Without `directoryPath`, search covers the solution directory, external project directories and linked sources beyond those roots. An explicit directory restricts the scan to that tree. The upper bound for `maxResults` is 500.
+Without `directoryPath`, search covers the solution directory, external project directories and linked sources beyond those roots. An explicit directory restricts the scan to that tree. With no workspace or explicit directory, the process working directory is the root.
 
-Check the managed scan count and partial-result warnings. A read failure preserves earlier matches. A search that scanned zero files cannot establish that the text is absent.
+The managed walk skips child directories named `bin`, `obj`, `.git`, `.vs` or any extra name in `excludeDirectories`. Comparison is case-insensitive and uses the whole name. A search root itself is entered even when its name matches. Linked sources are checked against every ancestor directory and searched individually, without their neighbors.
+
+With `respectGitIgnore: true`, the server runs `git ls-files -z --cached --others --exclude-standard` in batches by worktree. It searches tracked files and untracked files allowed by Git. Git applies ancestor and nested `.gitignore` files, negations, repository excludes and global excludes, including for an explicit root. Tracked files remain eligible even inside an ignored directory. Extension and directory-name filters still apply. The walk skips subtrees without eligible files.
+
+On Windows, Git can miss case variants of non-ASCII names. When a requested worktree-relative path contains such a name, Git lists paths from the nearest ancestor with an ASCII path. This can include the entire worktree. The server compares the returned paths against the original roots and exact linked file paths before opening files for search.
+
+Git checks each linked source in its own worktree. A parent repository's listing does not expand submodules, nested repositories or directory symlinks. Supply a nested worktree as the root to search it directly. A listed file symlink is read through its path. Git must be on PATH and every input must belong to a worktree. If Git cannot supply the listing, the search reports an error. Git preparation counts toward `maxScanSeconds`.
+
+The managed walk reads files concurrently. Lines from one file retain their order, but results from different files can interleave. The first `maxResults` matches win, up to 500. Logged traversal and read times sum active work across workers and can exceed elapsed time. Check the scan count and partial-result warnings. A read failure preserves earlier matches. A search that scanned zero files cannot establish that the text is absent.
 
 **Agent note:** if your client exposes a built-in **`grep`** tool, prefer that for ad-hoc text search (never shell-driven grep). Use this MCP tool when you need search inside the workspace from the Roslyn MCP process. Do not assume ripgrep is installed.
 </details>

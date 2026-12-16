@@ -524,10 +524,10 @@ public sealed class McpToolCatalogTests(ITestOutputHelper output)
         output.WriteLine($"lite+runtime={liteRuntime.Count}/{liteRuntime.Utf8Bytes}");
         output.WriteLine($"lite+operations={liteOperations.Count}/{liteOperations.Utf8Bytes}");
 
-        // Includes positional navigation, linked search and directory depth guidance.
-        AssertRecorded("full", 55, 47826, full);
+        // Includes positional navigation, managed search filters and directory depth guidance.
+        AssertRecorded("full", 55, 47803, full);
         AssertRecorded("lite", 16, 21073, lite);
-        AssertRecorded("lite+files", 24, 26461, liteFiles);
+        AssertRecorded("lite+files", 24, 26438, liteFiles);
         AssertRecorded("lite+editing", 24, 26343, liteEditing);
         AssertRecorded("lite+decompile", 20, 23835, liteDecompile);
         AssertRecorded("lite+nuget", 22, 24452, liteNuget);
@@ -538,8 +538,8 @@ public sealed class McpToolCatalogTests(ITestOutputHelper output)
         var enabled = MeasureSurface(
             new McpToolProfileOptions { Profile = "lite" },
             activation => activation.EnableGroup("files"));
-        AssertRecorded("lite+enable:files", 24, 26461, enabled);
-        Assert.Equal(26461, MeasureSurface(new McpToolProfileOptions { Profile = "lite", Groups = "files" }).Utf8Bytes);
+        AssertRecorded("lite+enable:files", 24, 26438, enabled);
+        Assert.Equal(26438, MeasureSurface(new McpToolProfileOptions { Profile = "lite", Groups = "files" }).Utf8Bytes);
     }
 
     private static void AssertRecorded(string label, int count, int bytes, (int Count, int Utf8Bytes) actual)

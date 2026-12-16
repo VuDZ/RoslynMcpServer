@@ -42,7 +42,15 @@ public static class GitChangedFilesHelper
         TimeSpan executionTimeout,
         ProcessStartInfo? startInfo)
     {
-        var result = await RunCoreAsync(repositoryRoot, arguments, executionTimeout, startInfo, ReadTextAsync, string.Empty, cancellationToken)
+        var result = await RunCoreAsync(
+                repositoryRoot,
+                arguments,
+                executionTimeout,
+                startInfo,
+                ReadTextAsync,
+                string.Empty,
+                failOnStandardError: false,
+                cancellationToken)
             .ConfigureAwait(false);
         return (result.Success, result.Output.TrimEnd(), result.Error);
     }
@@ -177,8 +185,46 @@ public static class GitChangedFilesHelper
                 return Task.FromResult((false, emptyOutput, (string?)message));
             }
 
-            return RunCoreAsync(workingDirectory, arguments, remaining, startInfo: null, readOutput, emptyOutput, cancellationToken);
+            return RunCoreAsync(
+                workingDirectory,
+                arguments,
+                remaining,
+                startInfo: null,
+                readOutput,
+                emptyOutput,
+                failOnStandardError: false,
+                cancellationToken);
         }
+    }
+
+    internal static Task<(bool Success, string Output, string? Error)> ListSearchFilesAsync(
+        string repositoryRoot,
+        IReadOnlyList<string> pathspecs,
+        TimeSpan? remaining,
+        CancellationToken cancellationToken)
+    {
+        var startInfo = new ProcessStartInfo("git")
+        {
+            ArgumentList = { "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--" },
+        };
+        // A global literal override would turn the per-pathspec prefix into part of the name.
+        startInfo.Environment.Remove("GIT_LITERAL_PATHSPECS");
+        foreach (var pathspec in pathspecs)
+        {
+            startInfo.ArgumentList.Add(pathspec);
+        }
+
+        // ls-files can exit successfully after warning about an unreadable directory or ignore file.
+        // Such a listing cannot establish that a search miss is conclusive.
+        return RunCoreAsync(
+            repositoryRoot,
+            arguments: "",
+            remaining,
+            startInfo,
+            ReadSearchPathsAsync,
+            string.Empty,
+            failOnStandardError: true,
+            cancellationToken);
     }
 
     internal static string TrimCheckoutLineTerminator(string output, bool windows)
@@ -194,6 +240,15 @@ public static class GitChangedFilesHelper
     }
 
     private static Task<string> ReadTextAsync(StreamReader reader) => reader.ReadToEndAsync(CancellationToken.None);
+
+    private static async Task<string> ReadSearchPathsAsync(StreamReader reader)
+    {
+        // Read to EOF before rejecting invalid UTF-8 so Git cannot block on a full pipe.
+        // A BOM at the start of the first file name is part of that name.
+        using var buffer = new MemoryStream();
+        await reader.BaseStream.CopyToAsync(buffer).ConfigureAwait(false);
+        return new UTF8Encoding(false, true).GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+    }
 
     private static async Task<IReadOnlyList<ChangedFile>> ReadPorcelainStatusAsync(StreamReader reader)
     {
@@ -255,10 +310,11 @@ public static class GitChangedFilesHelper
     private static async Task<(bool Success, T Output, string? Error)> RunCoreAsync<T>(
         string repositoryRoot,
         string arguments,
-        TimeSpan executionTimeout,
+        TimeSpan? executionTimeout,
         ProcessStartInfo? startInfo,
         Func<StreamReader, Task<T>> readOutput,
         T emptyOutput,
+        bool failOnStandardError,
         CancellationToken cancellationToken)
     {
         if (executionTimeout <= TimeSpan.Zero)
@@ -299,7 +355,7 @@ public static class GitChangedFilesHelper
             {
                 var cleanup = await CleanupAsync(process, exitTask, stdoutTask, stderrTask)
                     .ConfigureAwait(false);
-                return (false, ReadCompleted(stdoutTask, emptyOutput), FormatTimeout(executionTimeout, cleanup));
+                return (false, ReadCompleted(stdoutTask, emptyOutput), FormatTimeout(executionTimeout!.Value, cleanup));
             }
         }
         catch (OperationCanceledException)
@@ -322,7 +378,7 @@ public static class GitChangedFilesHelper
 
         var stdout = ReadCompleted(stdoutTask, emptyOutput);
         var stderr = ReadCompleted(stderrTask, string.Empty).TrimEnd();
-        if (process.ExitCode != 0)
+        if (process.ExitCode != 0 || (failOnStandardError && stderr.Length > 0))
         {
             return (false, stdout, string.IsNullOrWhiteSpace(stderr) ? $"git exit {process.ExitCode}" : stderr);
         }
@@ -383,9 +439,15 @@ public static class GitChangedFilesHelper
     /// </summary>
     private static async Task<bool> WaitForRunAsync(
         Task finished,
-        TimeSpan executionTimeout,
+        TimeSpan? executionTimeout,
         CancellationToken cancellationToken)
     {
+        if (executionTimeout is null)
+        {
+            await finished.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
         if (executionTimeout <= TimeSpan.Zero)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -393,7 +455,7 @@ public static class GitChangedFilesHelper
         }
 
         using var executionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        executionCts.CancelAfter(executionTimeout);
+        executionCts.CancelAfter(executionTimeout.Value);
         try
         {
             await finished.WaitAsync(executionCts.Token).ConfigureAwait(false);
