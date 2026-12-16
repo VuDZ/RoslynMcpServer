@@ -5,7 +5,10 @@ namespace RoslynMcpServer.Services;
 /// <summary>One managed scan. A read failure affects only the current file or directory enumeration.</summary>
 internal sealed class ManagedCodeSearch
 {
-    internal TimeSpan Elapsed => _timeProvider.GetElapsedTime(_started);
+    internal TimeSpan TraversalTime => _session.Clock.GetElapsedTime(_walkStarted) - ReadingTime;
+    internal TimeSpan ReadingTime { get; private set; }
+    internal int DirectoriesVisited { get; private set; }
+    internal int FilesEnumerated { get; private set; }
     internal int FilesScanned { get; private set; }
     internal int FileReadErrors { get; private set; }
     internal int DirectoryEnumerationErrors { get; private set; }
@@ -17,29 +20,24 @@ internal sealed class ManagedCodeSearch
 
     internal ManagedCodeSearch(
         ILogger logger,
+        CodeSearchSession session,
         int maxResults,
-        int maxScanSeconds,
-        Func<string, bool> isMatch,
-        TimeProvider timeProvider)
+        Func<string, bool> isMatch)
     {
         _logger = logger;
         _maxResults = maxResults;
-        _timeout = maxScanSeconds > 0 ? TimeSpan.FromSeconds(maxScanSeconds) : Timeout.InfiniteTimeSpan;
+        _session = session;
         _isMatch = isMatch;
-        _timeProvider = timeProvider;
-        _started = timeProvider.GetTimestamp();
     }
 
     internal void Scan(
-        IReadOnlyList<string> roots,
-        IReadOnlySet<string> excludedDirectories,
-        (bool IncludeAll, HashSet<string> Extensions) filter,
         Func<string, IEnumerable<string>> enumerateFiles,
         Func<string, IEnumerable<string>> readLines,
         CancellationToken cancellationToken)
     {
+        _walkStarted = _session.Clock.GetTimestamp();
         var pending = new Stack<string>();
-        foreach (var root in roots)
+        foreach (var root in _session.Roots)
         {
             pending.Push(root);
             while (pending.TryPop(out var directory))
@@ -49,37 +47,34 @@ internal sealed class ManagedCodeSearch
                     return;
                 }
 
-                QueueChildren(directory, pending, excludedDirectories, cancellationToken);
+                DirectoriesVisited++;
+                if (DirectoriesVisited % 1000 == 0)
+                {
+                    LogProgress();
+                }
+
+                QueueChildren(directory, pending, cancellationToken);
                 if (TimedOut)
                 {
                     return;
                 }
 
-                try
+                ScanDirectory(directory, enumerateFiles, readLines, cancellationToken);
+                if (TimedOut || LimitReached)
                 {
-                    foreach (var file in enumerateFiles(directory))
-                    {
-                        if (ShouldStop(cancellationToken))
-                        {
-                            return;
-                        }
-
-                        if (filter.IncludeAll || filter.Extensions.Contains(Path.GetExtension(file)))
-                        {
-                            ScanFile(file, readLines, cancellationToken);
-                            if (ShouldStop(cancellationToken))
-                            {
-                                return;
-                            }
-                        }
-                    }
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    DirectoryEnumerationErrors++;
-                    RecordFailure(directory, ex);
+                    return;
                 }
             }
+        }
+
+        foreach (var file in _session.LinkedFiles)
+        {
+            if (ShouldStop(cancellationToken))
+            {
+                return;
+            }
+
+            ScanFile(file, readLines, cancellationToken);
         }
 
         // An empty directory, the last MoveNext or a failed read can itself cross the deadline.
@@ -89,7 +84,6 @@ internal sealed class ManagedCodeSearch
     private void QueueChildren(
         string directory,
         Stack<string> pending,
-        IReadOnlySet<string> excludedDirectories,
         CancellationToken cancellationToken)
     {
         try
@@ -101,9 +95,47 @@ internal sealed class ManagedCodeSearch
                     return;
                 }
 
-                if (!excludedDirectories.Contains(Path.GetFileName(child)))
+                if (!_session.ExcludedDirectories.Contains(Path.GetFileName(child)))
                 {
                     pending.Push(child);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            DirectoryEnumerationErrors++;
+            RecordFailure(directory, ex);
+        }
+    }
+
+    private void ScanDirectory(
+        string directory,
+        Func<string, IEnumerable<string>> enumerateFiles,
+        Func<string, IEnumerable<string>> readLines,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            foreach (var file in enumerateFiles(directory))
+            {
+                if (ShouldStop(cancellationToken))
+                {
+                    return;
+                }
+
+                FilesEnumerated++;
+                if (FilesEnumerated % 10000 == 0)
+                {
+                    LogProgress();
+                }
+
+                if (_session.Includes(file))
+                {
+                    ScanFile(file, readLines, cancellationToken);
+                    if (ShouldStop(cancellationToken))
+                    {
+                        return;
+                    }
                 }
             }
         }
@@ -122,13 +154,10 @@ internal sealed class ManagedCodeSearch
         FilesScanned++;
         if (FilesScanned % 1000 == 0)
         {
-            _logger.LogInformation(
-                "SearchCode progress: scanned={FilesScanned} matches={Matches} elapsedMs={ElapsedMs}",
-                FilesScanned,
-                Matches.Count,
-                (long)Elapsed.TotalMilliseconds);
+            LogProgress();
         }
 
+        var started = _session.Clock.GetTimestamp();
         // File.ReadLines can fail on any MoveNext, even after returning matching lines from a VFS file.
         // Keep the iteration inside the boundary so earlier matches survive. See docs/field-feedback-2026-12/search.md.
         try
@@ -157,12 +186,30 @@ internal sealed class ManagedCodeSearch
             FileReadErrors++;
             RecordFailure(file, ex);
         }
+        finally
+        {
+            ReadingTime += _session.Clock.GetElapsedTime(started);
+        }
+    }
+
+    private void LogProgress()
+    {
+        _logger.LogInformation(
+            "SearchCode progress: scanId={ScanId} directories={Directories} enumerated={FilesEnumerated} scanned={FilesScanned} matches={Matches} traversalMs={TraversalMs} readMs={ReadMs} elapsedMs={ElapsedMs}",
+            _session.Id,
+            DirectoriesVisited,
+            FilesEnumerated,
+            FilesScanned,
+            Matches.Count,
+            (long)TraversalTime.TotalMilliseconds,
+            (long)ReadingTime.TotalMilliseconds,
+            (long)_session.Elapsed.TotalMilliseconds);
     }
 
     private bool ShouldStop(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        TimedOut = _timeout != Timeout.InfiniteTimeSpan && Elapsed >= _timeout;
+        TimedOut = _session.Expired;
         return TimedOut || LimitReached;
     }
 
@@ -177,12 +224,11 @@ internal sealed class ManagedCodeSearch
         }
     }
 
+    private long _walkStarted;
     private readonly ILogger _logger;
     private readonly int _maxResults;
-    private readonly TimeSpan _timeout;
+    private readonly CodeSearchSession _session;
     private readonly Func<string, bool> _isMatch;
-    private readonly TimeProvider _timeProvider;
-    private readonly long _started;
     private readonly List<string> _matches = [];
     private readonly List<string> _failureExamples = [];
 }

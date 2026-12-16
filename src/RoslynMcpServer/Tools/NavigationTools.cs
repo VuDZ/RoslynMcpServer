@@ -26,17 +26,17 @@ public sealed class NavigationTools
 
     [McpServerTool(Name = "find_symbol_references", Title = "Find symbol references")]
     [Description(
-        "Semantic references; requires load_workspace. No filePath: solution-wide name/FQN. "
-        + "filePath: unique declaration or line position; name optional with line+column. "
-        + "Optional maxResults/preview/overflowCursor. directOnly needs filePath and a class virtual/override/abstract method; cross-project FQN type match.")]
+        "Find semantic references after load_workspace. Search by name/FQN, a unique declaration in a file, or a position. "
+        + "Linked sites appear once per group. Unbound calls may be missing. Check the caller with get_diagnostics_for_file. "
+        + "Use overflowCursor for more results.")]
     public async Task<string> FindSymbolReferences(
-        [Description("Simple name or exact FQN (no global::, no ()). Optional with filePath+line+column. Solution-wide case-insensitive; file without line ordinal; +line auto-column needle.")]
+        [Description("Simple name or exact FQN (no global:: or ()). Optional with filePath+line+column. Case-insensitive across the solution, case-sensitive in a file.")]
         string? symbolName = null,
         [Description("Optional .cs. Omit for solution-wide search. Required with line. Without line: unique declaration (error if several).")]
         string? filePath = null,
-        [Description("Optional 1-based line. Requires filePath. Resolves the symbol at that position.")]
+        [Description("Optional 1-based line. Requires filePath and either column or symbolName.")]
         int? line = null,
-        [Description("Optional 1-based column. Omit with line to pick the unique matching identifier on that line.")]
+        [Description("1-based column. With line, omit only if symbolName matches exactly one identifier on that line.")]
         int? column = null,
         [Description("Listing cap 1–500. Default 50 / ROSLYN_MCP_MAX_RESULTS / RoslynMcp.jsonc max-results; explicit wins.")]
         int? maxResults = null,
@@ -44,7 +44,7 @@ public sealed class NavigationTools
         bool? preview = null,
         [Description("Next in-memory overflow chunk; does not start a new search.")]
         string? overflowCursor = null,
-        [Description("True: direct calls only (class virtual/override/abstract). Needs filePath.")]
+        [Description("Requires filePath. Keep direct receivers of class virtual/override/abstract methods. Cross-project types match by FQN.")]
         bool directOnly = false,
         CancellationToken cancellationToken = default)
     {
@@ -61,10 +61,9 @@ public sealed class NavigationTools
                     success: chunk.Ok);
             }
 
-            if (string.IsNullOrWhiteSpace(symbolName)
-                && (string.IsNullOrWhiteSpace(filePath) || line is null || column is null))
+            if (ValidateNameOrPosition(symbolName, filePath, line, column) is { } selectionError)
             {
-                return ToolTelemetry.TraceFailureAndReturn(toolName, "Error: provide `symbolName`, or `filePath` with both `line` and `column`.");
+                return ToolTelemetry.TraceFailureAndReturn(toolName, selectionError);
             }
 
             var trimmedName = symbolName?.Trim() ?? string.Empty;
@@ -203,21 +202,15 @@ public sealed class NavigationTools
                 () => _solutionManager.GetSanitizedPublishedSolution(),
                 solution,
                 cancellationToken).ConfigureAwait(false);
-            var locations = references
-                .SelectMany(r => r.Locations)
-                .Where(l => l.Location.IsInSource && l.Document.FilePath is not null)
-                .DistinctBy(l => (
-                    l.Document.Id,
-                    l.Location.SourceSpan.Start,
-                    l.Location.SourceSpan.End))
-                .OrderBy(l => l.Document.FilePath, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(l => l.Location.GetLineSpan().StartLinePosition.Line)
-                .ThenBy(l => l.Location.SourceSpan.Start)
+            var locations = GetBoundSourceReferences(references)
+                .DistinctBy(location => (location.Document.Id, location.Location.SourceSpan))
                 .ToList();
 
             if (locations.Count == 0)
             {
-                return ToolTelemetry.TraceAndReturn(toolName, $"No usages found for `{trimmedName}`.");
+                return ToolTelemetry.TraceAndReturn(
+                    toolName,
+                    $"No usages found for `{trimmedName}`.{Environment.NewLine}{ReferenceCoverageNote}");
             }
 
             if (requestedSymbol is null)
@@ -235,36 +228,26 @@ public sealed class NavigationTools
                 return ToolTelemetry.TraceFailureAndReturn(toolName, filter.Error);
             }
 
-            locations = filter.Locations.ToList();
-
+            var sites = ReferenceSite.Collect(filter.Locations);
             var textByDocument = resolvedPreview ? new Dictionary<DocumentId, SourceText>() : null;
-            var lines = new List<string>(locations.Count);
-            foreach (var location in locations)
+            var lines = new List<string>(sites.Count);
+            foreach (var site in sites)
             {
-                var path = location.Document.FilePath!;
-                var span = location.Location.GetLineSpan();
-                var line1 = span.StartLinePosition.Line + 1;
-                var col1 = span.StartLinePosition.Character + 1;
-                string? previewLine = null;
-                if (resolvedPreview && textByDocument is not null)
-                {
-                    previewLine = await GetReferenceSourceLineAsync(location, textByDocument, cancellationToken)
-                        .ConfigureAwait(false);
-                    if (string.IsNullOrEmpty(previewLine))
-                    {
-                        previewLine = "(source line unavailable)";
-                    }
-                }
-
-                lines.Add("- " + NavigationListingHelper.FormatLocationLine(path, line1, col1, previewLine));
+                var location = await FormatReferenceSiteAsync(site, textByDocument, cancellationToken).ConfigureAwait(false);
+                lines.Add("- " + location);
             }
 
             var sb = new StringBuilder();
-            sb.AppendLine($"Found {locations.Count} usages for '{trimmedName}':");
+            sb.AppendLine($"Found {sites.Count} usages for '{trimmedName}':");
             if (filter.Note is not null)
             {
                 sb.AppendLine();
                 sb.AppendLine(filter.Note);
+            }
+
+            if (requestedSymbol is IMethodSymbol)
+            {
+                sb.AppendLine(ReferenceCoverageNote);
             }
 
             sb.AppendLine();
@@ -286,18 +269,16 @@ public sealed class NavigationTools
 
     [McpServerTool(Name = "find_symbol_definition", Title = "Find symbol definitions in workspace")]
     [Description(
-        "Declarations; requires load_workspace. No filePath: solution-wide name. "
-        + "filePath: unique declaration or line position; name optional with line+column. "
-        + "Linked declarations share one entry with kind, projects, column and FQN. "
-        + "Optional preview/maxResults/overflowCursor (default 50 or ROSLYN_MCP_MAX_RESULTS; cap 1–500).")]
+        "Find declarations after load_workspace. Search by name with optional symbolKind, or select a unique file declaration or position. "
+        + "Linked declarations share one entry with kind, projects, column and FQN. Use overflowCursor for more results.")]
     public async Task<string> FindSymbolDefinition(
-        [Description("Name. Optional with filePath+line+column. Solution-wide case-insensitive; file without line ordinal; +line auto-column.")]
+        [Description("Name. Optional with filePath+line+column. Case-insensitive across the solution, case-sensitive in a file.")]
         string? symbolName = null,
         [Description("Optional .cs. Omit for solution-wide. Required with line. Without line: unique declaration.")]
         string? filePath = null,
-        [Description("Optional 1-based line; requires filePath.")]
+        [Description("Optional 1-based line. Requires filePath and either column or symbolName.")]
         int? line = null,
-        [Description("Optional 1-based column; omit to auto-pick matching identifier on the line.")]
+        [Description("1-based column. With line, omit only if symbolName matches exactly one identifier on that line.")]
         int? column = null,
         [Description("Cap 1–500. Default 50 / ROSLYN_MCP_MAX_RESULTS / RoslynMcp.jsonc max-results; explicit wins.")]
         int? maxResults = null,
@@ -321,10 +302,9 @@ public sealed class NavigationTools
                     success: chunk.Ok);
             }
 
-            if (string.IsNullOrWhiteSpace(symbolName)
-                && (string.IsNullOrWhiteSpace(filePath) || line is null || column is null))
+            if (ValidateNameOrPosition(symbolName, filePath, line, column) is { } selectionError)
             {
-                return ToolTelemetry.TraceFailureAndReturn(toolName, "Error: provide `symbolName`, or `filePath` with both `line` and `column`.");
+                return ToolTelemetry.TraceFailureAndReturn(toolName, selectionError);
             }
 
             var trimmedName = symbolName?.Trim() ?? string.Empty;
@@ -505,7 +485,12 @@ public sealed class NavigationTools
             }
 
             var sb = new StringBuilder();
-            sb.AppendLine($"Found {symbols.Count} declaration symbol(s) matching `{trimmedName}` across {locationLines.Count} location(s):");
+            var entryLabel = locationLines.Count == 1 ? "entry" : "entries";
+            sb.AppendLine($"Found {locationLines.Count} declaration {entryLabel} matching `{trimmedName}` ({symbols.Count} Roslyn symbol(s)).");
+            if (!hasFilePath && requestedKind is null && symbols.Any(symbol => symbol.Kind != symbols[0].Kind))
+            {
+                sb.AppendLine("Use `symbolKind` to narrow the results to type, method, property, field or event.");
+            }
             sb.AppendLine();
             NavigationListingHelper.AppendCappedLines(sb, locationLines, resolvedMax, "location(s)");
 
@@ -526,9 +511,8 @@ public sealed class NavigationTools
 
     [McpServerTool(Name = "find_usages", Title = "Find symbol usages across solution")]
     [Description(
-        "Name-based alias of find_symbol_references without filePath. Requires load_workspace. "
-        + "Solution-wide simple name or exact FQN; all matching declaration groups are returned (no primary pick). "
-        + "Optional maxResults/preview/overflowCursor. For interface or base hierarchy use find_implementations.")]
+        "Name-based alias of find_symbol_references after load_workspace. Returns all declaration groups for a simple name or exact FQN. "
+        + "Unbound calls may be missing. For interface or base hierarchy use find_implementations.")]
     public async Task<string> FindUsages(
         [Description("Simple name (case-insensitive) or exact FQN (Namespace.Type or Namespace.Type.Member; no global::, no ()).")]
         string symbolName,
@@ -825,6 +809,28 @@ public sealed class NavigationTools
         }
     }
 
+    private static string? ValidateNameOrPosition(string? symbolName, string? filePath, int? line, int? column)
+    {
+        if (!string.IsNullOrWhiteSpace(symbolName))
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(filePath) || line is null)
+        {
+            return "Error: provide `symbolName`, or `filePath` with both `line` and `column`.";
+        }
+
+        return column is null
+            ? "Error: with `filePath` and `line`, provide `symbolName` to match exactly one identifier on that line or pass `column` (1-based)."
+            : null;
+    }
+
+    private const string ReferenceCoverageNote =
+        "Semantic references may be incomplete if Roslyn cannot bind extension methods or receiver types (including C++/CLI). "
+        + "Check the caller with `get_diagnostics_for_file` for missing references (e.g. CS0518) "
+        + "and use `search_code` to locate possible calls.";
+
     private async Task<string> FindReferencesByNameAsync(
         string toolName,
         string trimmedName,
@@ -857,7 +863,7 @@ public sealed class NavigationTools
             return ToolTelemetry.TraceAndReturn(
                 toolName,
                 _solutionManager.WithDiskSyncNotes(
-                    $"No declarations named `{trimmedName}` were found in the current solution."));
+                    $"No declarations named `{trimmedName}` were found in the current solution.{Environment.NewLine}{ReferenceCoverageNote}"));
         }
 
         // Capture declaring locations on the resolve snapshot; remap before SymbolFinder on any retry snapshot.
@@ -872,7 +878,7 @@ public sealed class NavigationTools
         var (groupResults, _) = await WorkspaceAnalyzerSanitizer.WithSanitizedRetryAsync(
                 async sol =>
                 {
-                    var results = new List<(string Fqn, IReadOnlyList<ISymbol> Symbols, List<ReferenceLocation> Locations)>();
+                    var results = new List<(string Fqn, IReadOnlyList<ISymbol> Symbols, List<ReferenceSite> Locations)>();
                     foreach (var group in groupDeclLocations)
                     {
                         var locations = new List<ReferenceLocation>();
@@ -886,23 +892,10 @@ public sealed class NavigationTools
                                 cancellationToken).ConfigureAwait(false);
                             var references = await SymbolFinder.FindReferencesAsync(mappedSymbol, sol, cancellationToken)
                                 .ConfigureAwait(false);
-                            locations.AddRange(
-                                references
-                                    .SelectMany(r => r.Locations)
-                                    .Where(l => l.Location.IsInSource && l.Document.FilePath is not null));
+                            locations.AddRange(GetBoundSourceReferences(references));
                         }
 
-                        var deduped = locations
-                            .DistinctBy(l => (
-                                l.Document.Id,
-                                l.Location.SourceSpan.Start,
-                                l.Location.SourceSpan.End))
-                            .OrderBy(l => l.Document.FilePath, StringComparer.OrdinalIgnoreCase)
-                            .ThenBy(l => l.Location.GetLineSpan().StartLinePosition.Line)
-                            .ThenBy(l => l.Location.SourceSpan.Start)
-                            .ToList();
-
-                        results.Add((group.Fqn, group.Symbols, deduped));
+                        results.Add((group.Fqn, group.Symbols, ReferenceSite.Collect(locations)));
                     }
 
                     return results;
@@ -931,13 +924,20 @@ public sealed class NavigationTools
                 _ => groupSymbols[0].Kind.ToString().ToLowerInvariant()
             };
 
+            var overloadCount = CountMethodOverloads(groupSymbols);
             sb.AppendLine(
                 $"- `{fqn}` ({kindLabel}"
-                + (groupSymbols.Count > 1 ? $", {groupSymbols.Count} overloads" : string.Empty)
+                + (overloadCount > 1 ? $", {overloadCount} overloads" : string.Empty)
                 + $", {locations.Count} location(s))");
         }
 
         sb.AppendLine();
+
+        if (totalLocations == 0 || symbols.Any(symbol => symbol is IMethodSymbol))
+        {
+            sb.AppendLine(ReferenceCoverageNote);
+            sb.AppendLine();
+        }
 
         if (totalLocations == 0)
         {
@@ -950,24 +950,10 @@ public sealed class NavigationTools
 
         foreach (var (fqn, _, locations) in groupResults)
         {
-            foreach (var refLoc in locations)
+            foreach (var site in locations)
             {
-                var path = refLoc.Document.FilePath!;
-                var span = refLoc.Location.GetLineSpan();
-                var line1 = span.StartLinePosition.Line + 1;
-                var col1 = span.StartLinePosition.Character + 1;
-                string? previewLine = null;
-                if (preview && textByDocument is not null)
-                {
-                    previewLine = await GetReferenceSourceLineAsync(refLoc, textByDocument, cancellationToken)
-                        .ConfigureAwait(false);
-                    if (string.IsNullOrEmpty(previewLine))
-                    {
-                        previewLine = "(source line unavailable)";
-                    }
-                }
-
-                lines.Add($"- `{fqn}` {NavigationListingHelper.FormatLocationLine(path, line1, col1, previewLine)}");
+                var location = await FormatReferenceSiteAsync(site, textByDocument, cancellationToken).ConfigureAwait(false);
+                lines.Add($"- `{fqn}` {location}");
             }
         }
 
@@ -1088,6 +1074,58 @@ public sealed class NavigationTools
 
     private static string GetTypeKindLabel(INamedTypeSymbol type) =>
         ImplementationListingFormatter.GetTypeKindLabel(type);
+
+    private static IEnumerable<ReferenceLocation> GetBoundSourceReferences(IEnumerable<ReferencedSymbol> references)
+    {
+        // SymbolFinder also reports candidates for invalid calls such as a wrong argument count.
+        // A member group can be a valid reference in nameof even without a selected overload.
+        return references
+            .SelectMany(reference => reference.Locations)
+            .Where(location => location.Location.IsInSource
+                && location.Document.FilePath is not null
+                && location.CandidateReason is CandidateReason.None or CandidateReason.MemberGroup);
+    }
+
+    private static int CountMethodOverloads(IReadOnlyList<ISymbol> symbols)
+    {
+        if (symbols.Count < 2 || symbols.Any(symbol => symbol is not IMethodSymbol))
+        {
+            return 0;
+        }
+
+        // Declaration IDs encode arity, fully qualified parameter types and by-ref parameters across
+        // compilations. Symbol equality would treat the same signature in two target frameworks as two overloads.
+        return symbols
+            .Select(symbol => symbol.GetDocumentationCommentId() ?? symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat))
+            .Distinct(StringComparer.Ordinal)
+            .Count();
+    }
+
+    private static async Task<string> FormatReferenceSiteAsync(
+        ReferenceSite site,
+        Dictionary<DocumentId, SourceText>? textByDocument,
+        CancellationToken cancellationToken)
+    {
+        var reference = site.Location;
+        var start = reference.Location.GetLineSpan().StartLinePosition;
+        string? preview = null;
+        if (textByDocument is not null)
+        {
+            preview = await GetReferenceSourceLineAsync(reference, textByDocument, cancellationToken).ConfigureAwait(false);
+            if (string.IsNullOrEmpty(preview))
+            {
+                preview = "(source line unavailable)";
+            }
+        }
+
+        var line = NavigationListingHelper.FormatLocationLine(
+            reference.Document.FilePath!,
+            start.Line + 1,
+            start.Character + 1,
+            preview);
+        var projects = NavigationListingHelper.FormatReferenceProjects(reference.Document, site.Projects);
+        return projects is null ? line : $"{line} (Projects: {projects})";
+    }
 
     private static async Task<string> GetReferenceSourceLineAsync(
         ReferenceLocation refLoc,

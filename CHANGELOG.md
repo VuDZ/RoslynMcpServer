@@ -4,6 +4,11 @@ Tracks MCP tools relevant to [`AGENTS.md.sample`](AGENTS.md.sample) (copy into a
 
 ### Unreleased
 
+- `search_code` includes linked C# sources outside the search roots and keeps explicit directories scoped to their tree. Results show case sensitivity and the effective limit. The managed search log separates directory traversal from file reads.
+- `find_symbol_definition` reports grouped entries first and suggests `symbolKind` on mixed results. A position needs a column or a name matching one identifier. An unresolved identifier inside a lambda reports the binding failure.
+- `find_symbol_references` and `find_usages` group linked sites by physical span and show which projects resolved the reference. Repeated compilations of one signature no longer inflate overload counts.
+- `get_mcp_server_info` distinguishes changes to unindexed files from project membership events. The physical load counter excludes incomplete graphs, and `load_workspace` indicates when semantic queries are still available.
+
 - `search_code` accepts `cs`, `.cs` and `*.cs`, rejects file names and unsupported masks, and reports the matching mode. Managed scans preserve matches across read failures, report partial coverage and distinguish zero eligible files from zero matches.
 - Failed workspace loads report whether an incomplete workspace is available and limit the diagnostic list. Check `get_mcp_server_info` for the first events behind stale graph or membership warnings.
 - Truncated `get_file_content` results start with the actual preview range and a continuation line. `get_code_skeleton` accepts `includeTests=true` when scanning directories.

@@ -91,7 +91,7 @@ public sealed class SolutionManagerPassedLoadArgsTests : IDisposable
         }
 
         static void AssertLoadCount(string info, int count) => Assert.Contains(
-            $"- **Successful physical workspace loads (since server start):** {count}{Environment.NewLine}",
+            $"- **Physical workspace loads without blocking diagnostics (since server start):** {count}{Environment.NewLine}",
             info,
             StringComparison.Ordinal);
     }

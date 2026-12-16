@@ -31,7 +31,8 @@ internal static class RipgrepRunner
         bool Cancelled,
         bool MaxResultsReached,
         int ExitCode,
-        string StdErr);
+        string StdErr,
+        int SkippedLinkedDirectories = 0);
 
     /// <summary>
     /// Resolves the ripgrep binary. Prefers <paramref name="argumentPath"/>, then <paramref name="configPath"/>,
@@ -174,22 +175,20 @@ internal static class RipgrepRunner
 
     internal static async Task<RunResult> RunAsync(
         string binaryPath,
+        CodeSearchSession session,
         IReadOnlyList<string> roots,
         string pattern,
         bool useRegex,
         bool caseSensitive,
-        bool includeAllExtensions,
-        IReadOnlyCollection<string> extensions,
         int maxResults,
-        TimeSpan? timeout,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(binaryPath);
         ArgumentNullException.ThrowIfNull(roots);
         ArgumentException.ThrowIfNullOrWhiteSpace(pattern);
-        if (roots.Count == 0)
+        if (roots.Count == 0 && session.LinkedFiles.Count == 0)
         {
-            throw new ArgumentException("At least one search root is required.", nameof(roots));
+            throw new ArgumentException("At least one search root or linked file is required.", nameof(roots));
         }
 
         if (maxResults <= 0)
@@ -201,15 +200,15 @@ internal static class RipgrepRunner
             pattern,
             useRegex,
             caseSensitive,
-            includeAllExtensions,
-            extensions);
-        var batches = PackRootBatches(sharedPrefix, roots, WindowsCommandLineSoftLimit);
+            session.Filter.IncludeAll,
+            session.Filter.Extensions);
+        var (inputs, skippedDirectories) = GetSearchPaths(session, roots, cancellationToken);
+        var batches = PackRootBatches(sharedPrefix, inputs, WindowsCommandLineSoftLimit);
         var matches = new List<MatchLine>(Math.Min(maxResults, 200));
         var stderrParts = new List<string>();
-        var timedOut = false;
+        var timedOut = session.Expired;
         var cancelled = false;
-        var lastExit = 0;
-        var remaining = timeout;
+        var exitCode = 0;
 
         foreach (var batch in batches)
         {
@@ -219,7 +218,13 @@ internal static class RipgrepRunner
                 break;
             }
 
-            var batchStarted = Stopwatch.StartNew();
+            var remaining = session.Remaining;
+            if (remaining <= TimeSpan.Zero)
+            {
+                timedOut = true;
+                break;
+            }
+
             var batchResult = await RunOneBatchAsync(
                     binaryPath,
                     batch,
@@ -228,7 +233,13 @@ internal static class RipgrepRunner
                     cancellationToken)
                 .ConfigureAwait(false);
 
-            lastExit = batchResult.ExitCode;
+            // A later batch of linked files may succeed after a failed directory search.
+            // Keep the earlier error so the whole scan is still reported as partial.
+            if (exitCode < 2)
+            {
+                exitCode = batchResult.ExitCode;
+            }
+
             if (!string.IsNullOrWhiteSpace(batchResult.StdErr))
             {
                 stderrParts.Add(batchResult.StdErr);
@@ -247,16 +258,10 @@ internal static class RipgrepRunner
                 break;
             }
 
-            if (remaining is { } budget)
+            if (session.Expired)
             {
-                var left = budget - batchStarted.Elapsed;
-                if (left <= TimeSpan.Zero)
-                {
-                    timedOut = true;
-                    break;
-                }
-
-                remaining = left;
+                timedOut = true;
+                break;
             }
         }
 
@@ -265,8 +270,42 @@ internal static class RipgrepRunner
             timedOut,
             cancelled,
             matches.Count >= maxResults,
-            lastExit,
-            string.Join(Environment.NewLine, stderrParts).Trim());
+            exitCode,
+            string.Join(Environment.NewLine, stderrParts).Trim(),
+            skippedDirectories);
+    }
+
+    internal static (IReadOnlyList<string> Paths, int SkippedLinkedDirectories) GetSearchPaths(
+        CodeSearchSession session,
+        IReadOnlyList<string> roots,
+        CancellationToken cancellationToken)
+    {
+        if (session.LinkedFiles.Count == 0)
+        {
+            return (roots, 0);
+        }
+
+        var inputs = new List<string>(roots);
+        var skippedDirectories = 0;
+        foreach (var file in session.LinkedFiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (session.Expired)
+            {
+                break;
+            }
+
+            // rg recurses into directory arguments. A stale document path must never widen the search.
+            if (Directory.Exists(file))
+            {
+                skippedDirectories++;
+                continue;
+            }
+
+            inputs.Add(file);
+        }
+
+        return (inputs, skippedDirectories);
     }
 
     internal static IReadOnlyList<string> PackRootBatches(

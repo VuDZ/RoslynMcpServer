@@ -161,6 +161,7 @@ public static class WorkspaceLoadDiagnosticsReporter
     // Keep blocking diagnostics visible even when design-time warnings arrive first and fill the
     // client's response window. See docs/field-feedback-2026-12/workspace.md (RF-001).
     internal const int FailureReportLimit = 8_192;
+    internal const string IncompleteLoadTitle = "## Workspace loaded with errors (incomplete graph, semantic queries available)";
 
     internal static string FormatFailure(
         string path,
@@ -176,7 +177,7 @@ public static class WorkspaceLoadDiagnosticsReporter
         var warningCount = warnings == 1 ? "1 warning" : $"{warnings} warnings";
         var report = new StringBuilder();
         report.AppendLine(available
-            ? "## Workspace Load Failed (incomplete graph, semantic queries available)"
+            ? IncompleteLoadTitle
             : "## Workspace Load Failed (semantic workspace unavailable)");
         report.AppendLine();
         report.AppendLine($"- **Projects opened:** {projectCount}");

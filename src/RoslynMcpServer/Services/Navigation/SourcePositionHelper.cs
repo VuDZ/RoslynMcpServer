@@ -210,6 +210,20 @@ internal static class SourcePositionHelper
             return declared;
         }
 
+        if (token.Parent is SimpleNameSyntax name && name.Identifier == token)
+        {
+            // A failed binding is local to this name. Walking up from an unresolved call can
+            // select the enclosing lambda, an outer invocation or even a Boolean expression.
+            var info = semanticModel.GetSymbolInfo(name, cancellationToken);
+            if (info.CandidateReason == CandidateReason.MemberGroup && info.CandidateSymbols is [var member])
+            {
+                // nameof can bind a method group without performing overload resolution.
+                return member;
+            }
+
+            return info.Symbol is IErrorTypeSymbol ? null : info.Symbol;
+        }
+
         var node = root.FindNode(
             TextSpan.FromBounds(absolutePosition, absolutePosition),
             findInsideTrivia: false,
@@ -271,10 +285,15 @@ internal static class SourcePositionHelper
         var symbol = GetSymbolAtPosition(model, root, position.AbsolutePosition, cancellationToken);
         if (symbol is null)
         {
-            return (
-                null,
-                position,
-                $"No symbol found at line {position.Line}, column {position.Column} in `{document.FilePath}`.");
+            var message = $"No symbol found at line {position.Line}, column {position.Column} in `{document.FilePath}`.";
+            if (position.IdentifierToken.IsKind(SyntaxKind.IdentifierToken))
+            {
+                message += $" Roslyn could not uniquely bind `{position.IdentifierToken.Text}`. "
+                    + "Use `get_diagnostics_for_file` to check for ambiguous calls or missing references "
+                    + "(for example, CS0518 for missing predefined types). Use `search_code` for text matches.";
+            }
+
+            return (null, position, message);
         }
 
         return (symbol, position, null);

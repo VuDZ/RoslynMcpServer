@@ -383,6 +383,12 @@ internal sealed class WorkspaceInputSession
             {
                 _deferredCompositionChanges[canonicalPath] = (replacementPath, changeType);
             }
+            else if (first.Event == WatcherChangeTypes.Changed && changeType != WatcherChangeTypes.Changed)
+            {
+                // A Changed event can arrive before creation or rename. Keep the stronger signal
+                // for diagnostics if reconciliation cannot confirm an atomic save.
+                _deferredCompositionChanges[canonicalPath] = (replacementPath ?? first.Replacement, changeType);
+            }
             else if (replacementPath is not null)
             {
                 _deferredCompositionChanges[canonicalPath] = (replacementPath, first.Event);

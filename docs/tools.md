@@ -171,13 +171,13 @@ Each compiler diagnostic includes severity, **line**, **column**, an ID such as 
 - `symbolName: string?` — simple name or exact FQN (`Namespace.Type` / `Namespace.Type.Member`; no `global::`, no `()`); optional with exact `filePath`+`line`+`column`. Solution-wide search is case-insensitive; with `filePath` and no `line`, match is ordinal case-sensitive; required for auto-column when `column` is omitted
 - `filePath: string?` — optional `.cs` file; omit for solution-wide name/FQN search; required when `line` is set; without `line`, select the unique matching declaration in that file (error if several)
 - `line: int?` — optional 1-based line; requires `filePath`; when set, resolve the symbol at that position (declaration or usage)
-- `column: int?` — optional 1-based column; omit to auto-pick the unique matching identifier token on the line
+- `column: int?` — 1-based column. Omit with `line` only when `symbolName` matches exactly one identifier on that line.
 - `maxResults: int?` — listing cap 1–500. Omit → 50, else `ROSLYN_MCP_MAX_RESULTS`, else `RoslynMcp.jsonc` `max-results`; an explicit argument wins
 - `preview: bool? = null` — when true, append the source line (truncated at 400 chars). Omit → `RoslynMcp.jsonc` `preview`, else `path:line:col` only
 - `overflowCursor: string?` — when set, return the next in-memory overflow chunk (does not start a new search)
 - `directOnly: bool = false` — when true (requires `filePath`), for a class virtual/abstract/override method keep only direct-receiver calls; default false returns the same points and may add one virtual-dispatch note. Cross-project source/metadata types match by full name.
 
-**Behavior:** File without line covers class/struct/record/interface/enum/method/ctor/dtor/property/event/field (not operator/indexer/local function). Several matches → error listing FQN and identifier `line:column` (no silent first). Locations beyond `maxResults` are stored in-process behind a cursor (not silent drop; not a host `%Temp%` path). Unknown/expired cursor → human error. Filter (when used) runs after dedupe and before the listing cap / overflow store.
+**Behavior:** File without line covers class/struct/record/interface/enum/method/ctor/dtor/property/event/field (not operator/indexer/local function). Several matches → error listing FQN and identifier `line:column` (no silent first). Locations beyond `maxResults` are stored in-process behind a cursor (not silent drop; not a host `%Temp%` path). Unknown/expired cursor → human error. The server applies `directOnly` before grouping linked references by physical file and span within each group. Paging follows grouping. Roslyn can miss unbound calls, including extension methods on unresolved types. Check the caller with `get_diagnostics_for_file` and compare `search_code`.
 </details>
 
 <details>
@@ -188,7 +188,7 @@ Each compiler diagnostic includes severity, **line**, **column**, an ID such as 
 - `symbolKind: string?` — restrict solution-wide lookup to `type`, `method`, `property`, `field` or `event`. A shared declaration can list several projects.
 - `filePath: string?` — optional; omit for solution-wide name search; without `line`, select the unique matching declaration in that file; required with `line` for positional go-to-definition
 - `line: int?` — optional 1-based line in `filePath` (usage or declaration)
-- `column: int?` — optional 1-based column; omit to auto-pick the unique matching identifier token on the line
+- `column: int?` — 1-based column. Omit with `line` only when `symbolName` matches exactly one identifier on that line.
 - `maxResults: int?` — listing cap 1–500. Omit → 50, else `ROSLYN_MCP_MAX_RESULTS`, else `RoslynMcp.jsonc` `max-results`; an explicit argument wins
 - `overflowCursor: string?` — next in-memory overflow chunk; does not start a new search
 
@@ -559,7 +559,7 @@ Checkout discovery and status share a 180s deadline, with up to 3s for cleanup. 
 
 **Parameters:**
 - `directoryPath: string`
-- `maxDepth: int = 2`
+- `maxDepth: int = 2` — depth 0 shows only the root. Use 1 for immediate files and directories.
 </details>
 
 <details>
@@ -575,6 +575,8 @@ Checkout discovery and status share a 180s deadline, with up to 3s for cleanup. 
 - `maxScanSeconds: int = 20`
 - `useRipgrep: bool = false` — when true, runs `rg` only (no managed-walk fallback). Missing `rg` is an error only with this flag.
 - `ripgrepPath: string? = null` — full path to `rg`/`rg.exe`; used only with `useRipgrep=true` (else ignored). Omit to use `RoslynMcp.jsonc` `ripgrep-path` or PATH.
+
+Without `directoryPath`, search covers the solution directory, external project directories and linked sources beyond those roots. An explicit directory restricts the scan to that tree. The upper bound for `maxResults` is 500.
 
 Check the managed scan count and partial-result warnings. A read failure preserves earlier matches. A search that scanned zero files cannot establish that the text is absent.
 
@@ -674,7 +676,7 @@ When a workspace warning appears, check here for the reason and first recorded p
 **Parameters:** *(none)*
 
 Use after `dotnet publish` to verify the MCP host picked up the new binary. Expect the `Version` from `RoslynMcpServer.csproj`, **55** tools on `full`, or **16** on `lite`.
-The report includes the server process working set and the number of successful physical workspace loads since startup. The count persists across cache hits and `reset_workspace`.
+The report includes the server process working set and the number of physical loads that published a nonempty workspace without blocking diagnostics since startup. An incomplete graph can still answer semantic queries. A change to an unindexed file alone appears in server info and forces reevaluation at the next load without a repeated membership warning on symbol lookups. The count persists across cache hits and `reset_workspace`.
 
 </details>
 

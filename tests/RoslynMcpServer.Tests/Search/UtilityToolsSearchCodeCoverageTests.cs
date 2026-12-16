@@ -153,21 +153,118 @@ public sealed class UtilityToolsSearchCodeCoverageTests : IDisposable
             yield return "too late";
         }
 
-        var scan = new ManagedCodeSearch(NullLogger.Instance, 10, 1, _ => true, clock);
-        scan.Scan(
-            [_directory.FullName],
-            new HashSet<string>(),
-            (true, []),
-            _ => ["slow.cs"],
-            ReadLines,
-            CancellationToken.None);
+        var session = new CodeSearchSession([_directory.FullName], new HashSet<string>(), (true, []), 1, clock);
+        var scan = new ManagedCodeSearch(NullLogger.Instance, session, 10, _ => true);
+        scan.Scan(_ => ["slow.cs"], ReadLines, CancellationToken.None);
 
-        var report = UtilityTools.FormatManagedSearch(scan, "late", _directory.FullName, useRegex: false, maxScanSeconds: 1);
+        var report = UtilityTools.FormatManagedSearch(scan, "late", _directory.FullName, "Match mode: literal.", maxScanSeconds: 1);
 
         Assert.Contains("Search timed out after 1s.", report);
         Assert.Contains("Results are partial.", report);
         Assert.Contains("Absence is inconclusive.", report);
         Assert.DoesNotContain("No matches found", report);
+    }
+
+    [Fact]
+    public async Task Case_mode_and_effective_limit_are_visible_even_when_results_fit()
+    {
+        File.WriteAllText(Path.Combine(_directory.FullName, "Example.cs"), "Example");
+
+        var hit = await _tools.SearchCode("example", _directory.FullName, maxResults: 5000);
+        var miss = await _tools.SearchCode("example", _directory.FullName, useRegex: true, caseSensitive: true, maxResults: 12);
+
+        Assert.Contains("Match mode: literal. Matching is case-insensitive.", hit);
+        Assert.Contains("maxResults: 500 (clamped from 5000).", hit);
+        Assert.DoesNotContain("partial", hit);
+        Assert.Contains("Match mode: regex. Matching is case-sensitive.", miss);
+        Assert.Contains("maxResults: 12.", miss);
+        Assert.Contains("No matches found", miss);
+    }
+
+    [Fact]
+    public async Task Oversized_request_still_caps_the_combined_result_at_500()
+    {
+        File.WriteAllLines(Path.Combine(_directory.FullName, "Many.cs"), Enumerable.Repeat("example", 501));
+
+        var report = await _tools.SearchCode("example", _directory.FullName, maxResults: 5000);
+
+        Assert.Contains("Reached maxResults limit (500)", report);
+        Assert.Contains("maxResults: 500 (clamped from 5000).", report);
+        Assert.Contains("Many.cs:500 | example", report);
+        Assert.DoesNotContain("Many.cs:501", report);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task File_as_directory_has_actionable_guidance_before_engine_selection(bool useRipgrep)
+    {
+        var file = Path.Combine(_directory.FullName, "Example.cs");
+        File.WriteAllText(file, "example");
+
+        var report = await _tools.SearchCode("example", file, useRipgrep: useRipgrep);
+
+        Assert.Contains("`directoryPath` points to a file", report);
+        Assert.Contains($"containing directory `{_directory.FullName}`", report);
+        Assert.DoesNotContain("Directory not found", report);
+    }
+
+    [Fact]
+    public void Traversal_and_reading_are_measured_separately_during_one_filtered_walk()
+    {
+        var clock = new ScanClock();
+        var child = _directory.CreateSubdirectory("nested").FullName;
+        _directory.CreateSubdirectory("obj");
+        IEnumerable<string> Enumerate(string directory)
+        {
+            clock.Advance();
+            yield return "unrelated.txt";
+            if (directory == child)
+            {
+                yield return "item.cs";
+            }
+        }
+
+        IEnumerable<string> ReadLines(string file)
+        {
+            clock.Advance();
+            yield return "match";
+        }
+
+        var session = new CodeSearchSession([_directory.FullName], new HashSet<string> { "obj" }, (false, [".cs"]), 0, clock);
+        var scan = new ManagedCodeSearch(NullLogger.Instance, session, 10, _ => true);
+        scan.Scan(Enumerate, ReadLines, CancellationToken.None);
+
+        Assert.Equal(2, scan.DirectoriesVisited);
+        Assert.Equal(3, scan.FilesEnumerated);
+        Assert.Equal(1, scan.FilesScanned);
+        Assert.Equal(TimeSpan.FromSeconds(2), scan.TraversalTime);
+        Assert.Equal(TimeSpan.FromSeconds(1), scan.ReadingTime);
+        Assert.Equal(TimeSpan.FromSeconds(3), session.Elapsed);
+    }
+
+    [Fact]
+    public void Progress_identifies_the_scan_even_when_every_file_is_filtered_out()
+    {
+        var logger = new WorkspaceRecordingLogger();
+        var session = new CodeSearchSession(
+            [_directory.FullName],
+            new HashSet<string>(),
+            (false, [".cs"]),
+            0,
+            TimeProvider.System);
+        var scan = new ManagedCodeSearch(logger, session, 10, _ => true);
+
+        scan.Scan(
+            _ => Enumerable.Repeat("ignored.txt", 10000),
+            _ => throw new InvalidOperationException("Filtered files must not be read."),
+            CancellationToken.None);
+
+        var progress = Assert.Single(logger.Messages);
+        Assert.Contains($"scanId={session.Id}", progress);
+        Assert.Contains("directories=1 enumerated=10000 scanned=0", progress);
+        Assert.Contains("traversalMs=", progress);
+        Assert.Contains("readMs=0", progress);
     }
 
     public void Dispose() => _directory.Delete(recursive: true);
@@ -176,15 +273,10 @@ public sealed class UtilityToolsSearchCodeCoverageTests : IDisposable
         Func<string, IEnumerable<string>> enumerateFiles,
         Func<string, IEnumerable<string>> readLines)
     {
-        var scan = new ManagedCodeSearch(NullLogger.Instance, 10, 0, _ => true, TimeProvider.System);
-        scan.Scan(
-            [_directory.FullName],
-            new HashSet<string>(),
-            (true, []),
-            enumerateFiles,
-            readLines,
-            CancellationToken.None);
-        return UtilityTools.FormatManagedSearch(scan, "match", _directory.FullName, useRegex: false, maxScanSeconds: 0);
+        var session = new CodeSearchSession([_directory.FullName], new HashSet<string>(), (true, []), 0, TimeProvider.System);
+        var scan = new ManagedCodeSearch(NullLogger.Instance, session, 10, _ => true);
+        scan.Scan(enumerateFiles, readLines, CancellationToken.None);
+        return UtilityTools.FormatManagedSearch(scan, "match", _directory.FullName, "Match mode: literal.", maxScanSeconds: 0);
     }
 
     private sealed class ScanClock : TimeProvider
