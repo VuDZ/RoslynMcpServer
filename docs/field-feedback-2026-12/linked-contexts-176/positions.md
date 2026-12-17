@@ -1,0 +1,5 @@
+# P1. Resolve navigation in the correct project
+
+[Tasks](README.md) · Accepted locally on 2026-12-17. [Validation](validation.md)
+
+For find_symbol_definition and find_symbol_references with a file, accept optional project by exact project name or project file path. For a position in a linked file without a selector, consider every containing C# project. If exactly one valid binding exists, use it and identify its project. If bindings differ, show actionable ambiguity with projects and require selection. Equivalent linked declarations stay usable. Never claim a disabled line when an active context exists. Reject unmatched or ambiguous selectors, projects without the file and selectors without a file. Preserve existing single-context behavior, cancellation, preview and overflow. Cover active-only, different bindings, disabled, explicit contexts, validation and linked cases. Own both file navigation handlers, position helpers and dedicated tests. Coordinate the shared document selector with the file diagnostics task.

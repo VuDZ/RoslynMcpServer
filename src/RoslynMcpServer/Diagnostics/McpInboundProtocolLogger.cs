@@ -111,7 +111,14 @@ public static class McpInboundProtocolLogger
         try
         {
             // Logging precedes validation. Redact even rejected overrides without changing the dispatched call.
-            var preview = RedactEnvironment(paramsNode);
+            // Reading the active log would otherwise match the filter in this very request.
+            // See docs/field-feedback-2026-12/verification-175/logs.md.
+            var preview = paramsNode is JsonObject fields
+                && fields["name"] is JsonValue name
+                && name.TryGetValue<string>(out var tool)
+                && tool is "read_log_tail" or "tail_tool_log"
+                    ? new JsonObject { ["name"] = tool }
+                    : RedactEnvironment(paramsNode);
             text = preview.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
         }
         catch

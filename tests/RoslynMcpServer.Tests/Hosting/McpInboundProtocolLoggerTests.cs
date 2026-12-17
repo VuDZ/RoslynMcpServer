@@ -23,6 +23,21 @@ public sealed class McpInboundProtocolLoggerTests
         Assert.Equal(before, parameters.ToJsonString());
     }
 
+    [Theory]
+    [InlineData("read_log_tail")]
+    [InlineData("tail_tool_log")]
+    public void Log_reads_keep_only_the_tool_name_and_dispatch_the_original_arguments(string toolName)
+    {
+        var arguments = new JsonObject { ["filterKeyword"] = "warning-filter", ["lastNLines"] = 20 };
+        var parameters = new JsonObject { ["name"] = toolName, ["arguments"] = arguments };
+        var before = parameters.ToJsonString();
+
+        var preview = McpInboundProtocolLogger.FormatParams(parameters, int.MaxValue);
+
+        Assert.Equal(new JsonObject { ["name"] = toolName }.ToJsonString(), preview);
+        Assert.Equal(before, parameters.ToJsonString());
+    }
+
     [Fact]
     public void Other_calls_keep_their_preview()
     {

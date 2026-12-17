@@ -11,7 +11,8 @@ namespace RoslynMcpServer.Tools;
 
 public sealed class CodeSkeletonTools
 {
-    public const int MaxDirectoryFiles = 20;
+    private const int DefaultPageSize = 20;
+    public const int MaxDirectoryFiles = 100;
 
     private readonly ILogger<CodeSkeletonTools> _logger;
 
@@ -19,6 +20,10 @@ public sealed class CodeSkeletonTools
     {
         _logger = logger;
     }
+
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
+    public Task<string> GetCodeSkeleton(string? path, bool includeTests, CancellationToken cancellationToken) =>
+        GetCodeSkeleton(path, includeTests, offset: 0, pageSize: DefaultPageSize, cancellationToken);
 
     [McpServerTool(Name = "get_code_skeleton", Title = "Get C# code skeleton from disk")]
     [Description(
@@ -28,6 +33,8 @@ public sealed class CodeSkeletonTools
         [Description("Path to a .cs file or a directory of .cs files.")]
         string? path = null,
         [Description("Include Test/Tests directories. Directory scans always skip bin/obj.")] bool includeTests = false,
+        [Description("Directory file offset, zero-based.")] int offset = 0,
+        [Description("Directory page size (1–100).")] int pageSize = DefaultPageSize,
         CancellationToken cancellationToken = default)
     {
         const string toolName = nameof(GetCodeSkeleton);
@@ -49,7 +56,7 @@ public sealed class CodeSkeletonTools
             }
 
             IReadOnlyList<string> targets;
-            var truncatedDir = false;
+            int? nextOffset = null;
             if (File.Exists(fullPath))
             {
                 if (!string.Equals(Path.GetExtension(fullPath), ".cs", StringComparison.OrdinalIgnoreCase))
@@ -61,8 +68,17 @@ public sealed class CodeSkeletonTools
             }
             else
             {
-                var (files, wasTruncated) = CollectCsFilesFromDirectory(fullPath, includeTests, cancellationToken);
-                truncatedDir = wasTruncated;
+                if (offset < 0)
+                {
+                    return ToolTelemetry.TraceFailureAndReturn(toolName, "Error: `offset` must be >= 0.");
+                }
+
+                if (pageSize is < 1 or > MaxDirectoryFiles)
+                {
+                    return ToolTelemetry.TraceFailureAndReturn(toolName, $"Error: `pageSize` must be between 1 and {MaxDirectoryFiles}.");
+                }
+
+                var files = CollectCsFilesFromDirectory(fullPath, includeTests, cancellationToken);
                 if (files.Count == 0)
                 {
                     var skipped = includeTests
@@ -71,54 +87,36 @@ public sealed class CodeSkeletonTools
                     return ToolTelemetry.TraceAndReturn(toolName, $"No `.cs` files found under `{fullPath}` ({skipped}).");
                 }
 
-                targets = files;
+                if (offset >= files.Count)
+                {
+                    return ToolTelemetry.TraceAndReturn(toolName, $"No files at offset {offset}. Matched {files.Count} `.cs` files under `{fullPath}`.");
+                }
+
+                targets = files.GetRange(offset, Math.Min(pageSize, files.Count - offset));
+                if (offset + targets.Count < files.Count)
+                {
+                    nextOffset = offset + targets.Count;
+                }
             }
 
-            var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest);
             var sb = new StringBuilder();
-            for (var i = 0; i < targets.Count; i++)
+            foreach (var file in targets)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var file = targets[i];
-                var text = await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
-                var tree = CSharpSyntaxTree.ParseText(text, parseOptions, path: file, cancellationToken: cancellationToken);
-                var root = await tree.GetRootAsync(cancellationToken).ConfigureAwait(false);
-                var rewritten = new SkeletonRewriter().Visit(root) ?? root;
-                var formatted = rewritten.NormalizeWhitespace().ToFullString();
-
-                if (i > 0)
+                if (sb.Length > 0)
                 {
                     sb.AppendLine();
                     sb.AppendLine("---");
                     sb.AppendLine();
                 }
 
-                sb.AppendLine($"## `{file}`");
-                sb.AppendLine();
-                sb.AppendLine("```csharp");
-                sb.AppendLine(formatted.TrimEnd());
-                sb.AppendLine("```");
-
-                var diagnostics = tree.GetDiagnostics(cancellationToken)
-                    .Where(d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning)
-                    .Take(8)
-                    .ToList();
-                if (diagnostics.Count > 0)
-                {
-                    sb.AppendLine();
-                    sb.AppendLine("Parse/compiler notes (first few):");
-                    foreach (var d in diagnostics)
-                    {
-                        sb.AppendLine($"- [{d.Severity}] {d.Id}: {d.GetMessage()}");
-                    }
-                }
+                await AppendFileSkeletonAsync(sb, file, cancellationToken).ConfigureAwait(false);
             }
 
-            if (truncatedDir)
+            if (nextOffset.HasValue)
             {
                 sb.AppendLine();
-                sb.AppendLine(
-                    $"[!] More than {MaxDirectoryFiles} `.cs` files matched; only the first {MaxDirectoryFiles} (sorted by path) were processed.");
+                sb.AppendLine($"Next offset: {nextOffset.Value}. Continue with `offset={nextOffset.Value}` and the same directory filters.");
             }
 
             return ToolTelemetry.TraceAndReturn(toolName, sb.ToString().TrimEnd());
@@ -134,7 +132,37 @@ public sealed class CodeSkeletonTools
         }
     }
 
-    private static (List<string> Files, bool Truncated) CollectCsFilesFromDirectory(
+    private static async Task AppendFileSkeletonAsync(StringBuilder sb, string file, CancellationToken cancellationToken)
+    {
+        var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest);
+        var text = await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
+        var tree = CSharpSyntaxTree.ParseText(text, parseOptions, path: file, cancellationToken: cancellationToken);
+        var root = await tree.GetRootAsync(cancellationToken).ConfigureAwait(false);
+        var rewritten = new SkeletonRewriter().Visit(root) ?? root;
+        var formatted = rewritten.NormalizeWhitespace().ToFullString();
+
+        sb.AppendLine($"## `{file}`");
+        sb.AppendLine();
+        sb.AppendLine("```csharp");
+        sb.AppendLine(formatted.TrimEnd());
+        sb.AppendLine("```");
+
+        var diagnostics = tree.GetDiagnostics(cancellationToken)
+            .Where(d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning)
+            .Take(8)
+            .ToList();
+        if (diagnostics.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("Parse/compiler notes (first few):");
+            foreach (var diagnostic in diagnostics)
+            {
+                sb.AppendLine($"- [{diagnostic.Severity}] {diagnostic.Id}: {diagnostic.GetMessage()}");
+            }
+        }
+    }
+
+    private static List<string> CollectCsFilesFromDirectory(
         string rootDir,
         bool includeTests,
         CancellationToken cancellationToken)
@@ -158,14 +186,12 @@ public sealed class CodeSkeletonTools
             discovered.Add(file);
         }
 
-        discovered.Sort(StringComparer.OrdinalIgnoreCase);
-        var truncated = discovered.Count > MaxDirectoryFiles;
-        if (truncated)
+        discovered.Sort(static (left, right) =>
         {
-            discovered.RemoveRange(MaxDirectoryFiles, discovered.Count - MaxDirectoryFiles);
-        }
-
-        return (discovered, truncated);
+            var order = StringComparer.OrdinalIgnoreCase.Compare(left, right);
+            return order != 0 ? order : StringComparer.Ordinal.Compare(left, right);
+        });
+        return discovered;
     }
 
     private static bool ShouldSkipPathByDirectorySegments(string fullPath, bool includeTests)

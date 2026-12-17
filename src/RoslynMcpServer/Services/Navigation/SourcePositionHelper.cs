@@ -25,18 +25,39 @@ internal static class SourcePositionHelper
         string? symbolName,
         int? column1Based,
         out PositionResolution resolution,
-        out string? error)
+        out string? error) =>
+        TryResolvePosition(root, text, line1Based, symbolName, column1Based, out resolution, out error, out _);
+
+    private static bool TryResolvePosition(
+        SyntaxNode root,
+        SourceText text,
+        int line1Based,
+        string? symbolName,
+        int? column1Based,
+        out PositionResolution resolution,
+        out string? error,
+        out bool disabled)
     {
+        disabled = false;
         resolution = null!;
         error = null;
 
+        if (!TryGetAbsolutePosition(text, line1Based, column1Based ?? 1, out var absolutePosition, out error))
+        {
+            return false;
+        }
+
+        if (PreprocessorContext.IsDisabled(root, absolutePosition))
+        {
+            disabled = true;
+            error = $"Line {line1Based} is disabled by conditional compilation in this project. "
+                + $"Use `get_diagnostics_for_file` with the same `filePath` and `line` {line1Based} "
+                + "to compare active symbols across projects. Use `search_code` for text matches.";
+            return false;
+        }
+
         if (column1Based is int column)
         {
-            if (!TryGetAbsolutePosition(text, line1Based, column, out var absolutePosition, out error))
-            {
-                return false;
-            }
-
             var token = FindIdentifierTokenAt(root, text, absolutePosition);
             resolution = new PositionResolution(line1Based, column, absolutePosition, token);
             return true;
@@ -48,12 +69,8 @@ internal static class SourcePositionHelper
             return false;
         }
 
-        if (!TryGetLine(text, line1Based, out var line, out error))
-        {
-            return false;
-        }
-
         var lineIndex = line1Based - 1;
+        var line = text.Lines[lineIndex];
         var matches = new List<SyntaxToken>();
         foreach (var token in root.DescendantTokens(line.Span))
         {
@@ -192,7 +209,8 @@ internal static class SourcePositionHelper
         int absolutePosition,
         CancellationToken cancellationToken = default)
     {
-        if (absolutePosition < 0 || absolutePosition > root.FullSpan.End)
+        if (absolutePosition < 0 || absolutePosition > root.FullSpan.End
+            || PreprocessorContext.IsDisabled(root, absolutePosition))
         {
             return null;
         }
@@ -269,17 +287,38 @@ internal static class SourcePositionHelper
         int? column1Based,
         CancellationToken cancellationToken = default)
     {
+        var (symbol, position, error, _) = await ResolveInContextAsync(
+            document,
+            symbolName,
+            line1Based,
+            column1Based,
+            cancellationToken).ConfigureAwait(false);
+        return (symbol, position, error);
+    }
+
+    internal static async Task<(ISymbol? Symbol, PositionResolution? Position, string? Error, bool Disabled)> ResolveInContextAsync(
+        Document document,
+        string? symbolName,
+        int line1Based,
+        int? column1Based,
+        CancellationToken cancellationToken)
+    {
         var text = await document.GetTextAsync(cancellationToken).ConfigureAwait(false);
         var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        var model = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-        if (root is null || model is null)
+        if (root is null)
         {
-            return (null, null, $"Could not build semantic model for `{document.FilePath}`.");
+            return (null, null, $"Could not build syntax tree for `{document.FilePath}`.", false);
         }
 
-        if (!TryResolvePosition(root, text, line1Based, symbolName, column1Based, out var position, out var error))
+        if (!TryResolvePosition(root, text, line1Based, symbolName, column1Based, out var position, out var error, out var disabled))
         {
-            return (null, null, error);
+            return (null, null, error + FormatProjectNote(document), disabled);
+        }
+
+        var model = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+        if (model is null)
+        {
+            return (null, null, $"Could not build semantic model for `{document.FilePath}`.", false);
         }
 
         var symbol = GetSymbolAtPosition(model, root, position.AbsolutePosition, cancellationToken);
@@ -293,11 +332,16 @@ internal static class SourcePositionHelper
                     + "(for example, CS0518 for missing predefined types). Use `search_code` for text matches.";
             }
 
-            return (null, position, message);
+            return (null, position, message + FormatProjectNote(document), false);
         }
 
-        return (symbol, position, null);
+        return (symbol, position, null, false);
     }
+
+    internal static string FormatProjectNote(Document document) =>
+        NavigationListingHelper.FormatReferenceProjects(document, [document.Project]) is { } project
+            ? $" Selected project: `{project}`."
+            : string.Empty;
 
     private static SyntaxToken FindIdentifierTokenAt(SyntaxNode root, SourceText text, int absolutePosition)
     {

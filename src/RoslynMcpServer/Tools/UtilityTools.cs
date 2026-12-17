@@ -401,52 +401,12 @@ public sealed class UtilityTools
 
     [McpServerTool(Name = "read_log_tail", Title = "ReadLogTail")]
     [Description("Reads the tail of a log file. Omit filePath to read the latest MCP server log.")]
-    public async Task<string> ReadLogTail(
+    public Task<string> ReadLogTail(
         [Description("Path to the log file. Omit for the latest mcp-*.log in the resolved log directory.")] string? filePath = null,
         [Description("Lines to return from the end.")] int lastNLines = 200,
         [Description("Case-insensitive keyword filter applied before the tail.")] string? filterKeyword = null,
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            if (string.IsNullOrWhiteSpace(filePath))
-            {
-                return await TailToolLog(lastNLines, filterKeyword, cancellationToken).ConfigureAwait(false);
-            }
-
-            if (lastNLines <= 0)
-            {
-                return ToolTelemetry.TraceFailureAndReturn(nameof(ReadLogTail), "`lastNLines` must be greater than 0.");
-            }
-
-            var fullPath = _solutionManager.ResolvePathAgainstWorkspace(filePath);
-            if (!File.Exists(fullPath))
-            {
-                return ToolTelemetry.TraceFailureAndReturn(nameof(ReadLogTail), $"File not found: `{fullPath}`");
-            }
-
-            var result = LogTailReader.ReadTail(fullPath, lastNLines, filterKeyword, cancellationToken);
-            if (string.IsNullOrEmpty(result))
-            {
-                var hasFilter = !string.IsNullOrWhiteSpace(filterKeyword);
-                var filterInfo = hasFilter ? $" for filter `{filterKeyword}`" : string.Empty;
-                return ToolTelemetry.TraceAndReturn(nameof(ReadLogTail), $"No lines found{filterInfo} in `{fullPath}`.");
-            }
-
-            return ToolTelemetry.TraceAndReturn(nameof(ReadLogTail), result);
-        }
-        catch (OperationCanceledException)
-        {
-            return ToolTelemetry.TraceFailureAndReturn(nameof(ReadLogTail), "Log tail read was cancelled.");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "ReadLogTail failed for {FilePath}", filePath);
-            return ToolTelemetry.TraceFailureAndReturn(
-                nameof(ReadLogTail),
-                $"Error ({ex.GetType().Name}): {ex.Message}");
-        }
-    }
+        CancellationToken cancellationToken = default) =>
+        ReadLogTailCore(nameof(ReadLogTail), filePath, lastNLines, filterKeyword, cancellationToken);
 
     [McpServerTool(Name = "read_file_range", Title = "ReadFileRange")]
     [Description("Reads a line range from a disk file with original line numbers.")]
@@ -533,20 +493,20 @@ public sealed class UtilityTools
     [McpServerTool(Name = "search_code", Title = "SearchCode")]
     [Description(
         "Text search on disk. Defaults to managed, case-insensitive .cs search. "
-        + "Default scope includes linked sources. Limit 500 matches. "
-        + "useRipgrep=true requires rg. "
         + "For declarations use find_symbol_definition.")]
     public async Task<string> SearchCode(
-        [Description("Search text, or a regex when useRegex is true.")] string pattern,
-        [Description("Root directory. Omit for workspace and project directories plus linked sources, or process CWD without a workspace.")] string? directoryPath = null,
-        [Description("Comma-separated extensions (cs, .cs, *.cs). Use * alone for all files. No file names or other masks.")] string? includeExtensions = ".cs",
-        [Description("Regex when true (.NET managed walk; ripgrep/Rust when useRipgrep is true).")] bool useRegex = false,
-        [Description("When true, matching is case-sensitive.")] bool caseSensitive = false,
-        [Description("Max matched lines, clamped to 1–500. Omit → 50 / ROSLYN_MCP_MAX_RESULTS / RoslynMcp.jsonc max-results.")]
-        int? maxResults = null,
-        [Description("Maximum scan time in seconds. 0 disables timeout.")] int maxScanSeconds = 20,
-        [Description("When true, ripgrep only (no managed fallback). Default false; PATH not probed.")] bool useRipgrep = false,
-        [Description("Full path to rg/rg.exe. Only with useRipgrep=true; else ignored. Else jsonc ripgrep-path or PATH.")] string? ripgrepPath = null,
+        [Description("Literal text or regex.")] string pattern,
+        [Description("Root. Omit for workspace and project directories plus linked sources, or CWD without a workspace.")] string? directoryPath = null,
+        [Description("Comma-separated extensions (cs, .cs, *.cs) or * alone for all files.")] string? includeExtensions = ".cs",
+        [Description("Use .NET regex or Rust regex with ripgrep.")] bool useRegex = false,
+        [Description("Match case.")] bool caseSensitive = false,
+        [Description("Matched lines, clamped to 1–500. Default 50 / ROSLYN_MCP_MAX_RESULTS / jsonc max-results.")] int? maxResults = null,
+        [Description("Scan timeout in seconds. 0 disables.")] int maxScanSeconds = 20,
+        [Description("Run rg only, without managed fallback.")] bool useRipgrep = false,
+        [Description("Full rg path for useRipgrep. Defaults to jsonc ripgrep-path or PATH.")] string? ripgrepPath = null,
+        [Description("Managed only. Extra directory names, comma-separated, case-insensitive.")] string? excludeDirectories = null,
+        [Description("Managed only. Run Git to skip ignored untracked files. Requires a worktree.")] bool respectGitIgnore = false,
+        [Description("Count matching lines without rows or a maxResults cap.")] bool countOnly = false,
         CancellationToken cancellationToken = default)
     {
         CodeSearchSession? session = null;
@@ -573,6 +533,20 @@ public sealed class UtilityTools
                     + "or * alone for all files. File names and other masks are unsupported.");
             }
 
+            if (useRipgrep && (excludeDirectories is not null || respectGitIgnore))
+            {
+                return ToolTelemetry.TraceFailureAndReturn(
+                    nameof(SearchCode),
+                    "Error: `excludeDirectories` and `respectGitIgnore` require the managed walk. Omit `useRipgrep`.");
+            }
+
+            if (!TryParseExcludedDirectories(excludeDirectories, out var exclusions))
+            {
+                return ToolTelemetry.TraceFailureAndReturn(
+                    nameof(SearchCode),
+                    "Error: Invalid `excludeDirectories`. Provide comma-separated directory names without paths or masks.");
+            }
+
             var solution = string.IsNullOrWhiteSpace(directoryPath) ? _solutionManager.GetCurrentSolution() : null;
             var candidateRoots = ResolveSearchRoots(
                 directoryPath,
@@ -590,10 +564,11 @@ public sealed class UtilityTools
 
             session = new CodeSearchSession(
                 candidateRoots,
-                ExcludedDirectories,
+                exclusions,
                 extensionFilter,
                 maxScanSeconds,
-                SearchClock);
+                SearchClock,
+                countOnly);
             var existingRoots = new List<string>(candidateRoots.Count);
             foreach (var root in candidateRoots)
             {
@@ -612,14 +587,16 @@ public sealed class UtilityTools
                 session.IncludeLinkedSources(solution, cancellationToken);
                 if (session.Expired)
                 {
+                    var elapsed = session.Elapsed;
                     _logger.LogWarning(
                         "SearchCode timed out during linked source discovery: scanId={ScanId} elapsedMs={ElapsedMs}",
                         session.Id,
-                        (long)session.Elapsed.TotalMilliseconds);
+                        (long)elapsed.TotalMilliseconds);
+                    var timing = useRipgrep ? string.Empty : Environment.NewLine + FormatManagedTiming(session.Id, elapsed);
                     return ToolTelemetry.TraceFailureAndReturn(
                         nameof(SearchCode),
                         $"[!] Search timed out after {maxScanSeconds}s. Results are partial. "
-                        + "Linked source discovery did not finish in time. Absence is inconclusive.");
+                        + "Linked source discovery did not finish in time. Absence is inconclusive." + timing);
                 }
             }
 
@@ -631,13 +608,33 @@ public sealed class UtilityTools
                     $"Error: Directory not found: {missingDisplay}");
             }
 
+            if (respectGitIgnore)
+            {
+                var error = await session.ApplyGitIgnoreAsync(existingRoots, cancellationToken).ConfigureAwait(false);
+                if (session.Expired)
+                {
+                    return ToolTelemetry.TraceFailureAndReturn(
+                        nameof(SearchCode),
+                        $"[!] Search timed out after {maxScanSeconds}s. Results are partial. "
+                        + "Git filtering did not finish in time. Absence is inconclusive."
+                        + Environment.NewLine + FormatManagedTiming(session.Id, session.Elapsed));
+                }
+
+                if (error is not null)
+                {
+                    return ToolTelemetry.TraceFailureAndReturn(
+                        nameof(SearchCode),
+                        $"Error: Cannot apply `respectGitIgnore`. {error}");
+                }
+            }
+
             var rootsDisplay = FormatRootsForDisplay(candidateRoots);
             if (session.LinkedFiles.Count > 0)
             {
                 rootsDisplay += $" and {session.LinkedFiles.Count} linked source file(s) outside those directories";
             }
 
-            var matchMode = MatchMode(useRegex, caseSensitive, maxResults, resolvedMaxResults);
+            var matchMode = MatchMode(useRegex, caseSensitive, maxResults, countOnly ? null : resolvedMaxResults);
             if (useRipgrep)
             {
                 return await SearchCodeWithRipgrepAsync(
@@ -655,17 +652,18 @@ public sealed class UtilityTools
                     .ConfigureAwait(false);
             }
 
-            return SearchCodeManagedWalk(
-                pattern,
-                session,
-                rootsDisplay,
-                matchMode,
-                useRegex,
-                caseSensitive,
-                resolvedMaxResults,
-                maxScanSeconds,
-                unusedRipgrepPathNote,
-                cancellationToken);
+            return await SearchCodeManagedWalk(
+                    pattern,
+                    session,
+                    rootsDisplay,
+                    matchMode,
+                    useRegex,
+                    caseSensitive,
+                    resolvedMaxResults,
+                    maxScanSeconds,
+                    unusedRipgrepPathNote,
+                    cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -699,7 +697,7 @@ public sealed class UtilityTools
 
         if (scan.LimitReached)
         {
-            result.AppendLine($"[!] Reached maxResults limit ({scan.Matches.Count}).");
+            result.AppendLine($"[!] Reached maxResults limit ({scan.MatchingLines}). Use countOnly=true to count beyond the limit.");
         }
 
         if (scan.TimedOut)
@@ -707,31 +705,23 @@ public sealed class UtilityTools
             result.AppendLine($"[!] Search timed out after {maxScanSeconds}s.");
         }
 
-        if (scan.FileReadErrors > 0 || scan.DirectoryEnumerationErrors > 0)
+        if (scan.HasFailures)
         {
-            result.AppendLine($"File read errors: {scan.FileReadErrors}. Directory enumeration errors: {scan.DirectoryEnumerationErrors}.");
-            foreach (var example in scan.FailureExamples)
-            {
-                result.AppendLine($"  - {example}");
-            }
+            result.AppendLine(FormatManagedTiming(scan.ScanId, scan.Elapsed, scan.TraversalTime, scan.ReadingTime));
         }
 
-        if (scan.Matches.Count > 0)
+        if (scan.FileReadErrors > 0 || scan.DirectoryEnumerationErrors > 0)
         {
-            result.AppendLine($"Found {scan.Matches.Count} match(es) for `{pattern}` in {rootsDisplay}.");
+            AppendManagedFailures(result, scan);
         }
-        else if (scan.HasFailures)
-        {
-            result.AppendLine($"No matches observed for `{pattern}` in {rootsDisplay}. Absence is inconclusive.");
-        }
-        else if (scan.FilesScanned == 0)
-        {
-            result.AppendLine($"No eligible files in {rootsDisplay}. Check `includeExtensions` and the search root.");
-        }
-        else
-        {
-            result.AppendLine($"No matches found for `{pattern}` in {rootsDisplay}.");
-        }
+
+        result.AppendLine(FormatSearchSummary(
+            scan.MatchingLines,
+            scan.CountOnly,
+            scan.HasFailures || scan.LimitReached,
+            pattern,
+            rootsDisplay,
+            noEligibleFiles: scan.FilesScanned == 0));
 
         result.AppendLine(matchMode);
         result.AppendLine($"Scanned files: {scan.FilesScanned}.");
@@ -741,7 +731,46 @@ public sealed class UtilityTools
             result.AppendLine(match);
         }
 
-        return result.ToString().TrimEnd();
+        return result.ToString().TrimEnd('\r', '\n');
+    }
+
+    private static string FormatManagedTiming(
+        Guid scanId,
+        TimeSpan elapsed,
+        TimeSpan traversal = default,
+        TimeSpan reading = default) =>
+        $"Scan timing: scanId={scanId} elapsedMs={(long)elapsed.TotalMilliseconds} (wall time). "
+        + $"Parallel worker totals: traversalMs={(long)traversal.TotalMilliseconds} readMs={(long)reading.TotalMilliseconds}. "
+        + "Totals can exceed wall time.";
+
+    private static void AppendManagedFailures(StringBuilder result, ManagedCodeSearch scan)
+    {
+        result.AppendLine($"File read errors: {scan.FileReadErrors}. Directory enumeration errors: {scan.DirectoryEnumerationErrors}.");
+        foreach (var example in scan.FailureExamples)
+        {
+            result.AppendLine($"  - {example}");
+        }
+
+        long remaining = (long)scan.FileReadErrors + scan.DirectoryEnumerationErrors;
+        if (remaining <= scan.FailureExamples.Count || scan.FailureCounts is not { } counts)
+        {
+            return;
+        }
+
+        const int MaxTypeLength = 64;
+        result.AppendLine("I/O failures by type and HRESULT:");
+        foreach (var (key, count) in counts)
+        {
+            var name = key.ExceptionType.Name;
+            var display = name.Length <= MaxTypeLength ? name : name[..MaxTypeLength] + "...";
+            result.AppendLine($"  {display} (0x{key.HResult:X8}): {count}.");
+            remaining -= count;
+        }
+
+        if (remaining > 0)
+        {
+            result.AppendLine($"  Other failures: {remaining}.");
+        }
     }
 
     private async Task<string> SearchCodeWithRipgrepAsync(
@@ -790,12 +819,14 @@ public sealed class UtilityTools
 
         var skippedRoots = session.Roots.Count - existingRoots.Count;
         var incomplete = skippedRoots > 0 || run.SkippedLinkedDirectories > 0;
+        // A limit or timeout can kill rg. Exit 2 still identifies a real error, including in an earlier batch.
+        var failed = run.ExitCode == 2 || (run.ExitCode is not (0 or 1) && !run.MaxResultsReached && !run.TimedOut);
         _logger.LogInformation(
             "SearchCode ripgrep completed: scanId={ScanId} pattern={Pattern} roots={Roots} matches={Matches} timedOut={TimedOut} cancelled={Cancelled} skippedRoots={SkippedRoots} skippedLinkedDirectories={SkippedLinkedDirectories} exit={ExitCode} elapsedMs={ElapsedMs}",
             session.Id,
             pattern,
             rootsDisplay,
-            run.Matches.Count,
+            run.MatchingLines,
             run.TimedOut,
             run.Cancelled,
             skippedRoots,
@@ -817,8 +848,7 @@ public sealed class UtilityTools
                 + Environment.NewLine;
         }
 
-        // rg exit 2 is an error; 0 = matches, 1 = no matches.
-        if (run.ExitCode >= 2 && run.Matches.Count == 0 && !run.TimedOut)
+        if (failed && run.MatchingLines == 0 && !run.TimedOut)
         {
             var detail = string.IsNullOrWhiteSpace(run.StdErr) ? $"exit code {run.ExitCode}" : run.StdErr.Trim();
             return ToolTelemetry.TraceFailureAndReturn(
@@ -826,32 +856,10 @@ public sealed class UtilityTools
                 header + $"Error: ripgrep failed ({detail}). Omit useRipgrep to use the ordinary managed file walk.");
         }
 
-        if (run.Matches.Count == 0)
-        {
-            if (run.TimedOut)
-            {
-                return ToolTelemetry.TraceFailureAndReturn(
-                    nameof(SearchCode),
-                    header + $"[!] Search timed out after {maxScanSeconds}s. No matches observed. Results are partial.");
-            }
-
-            if (incomplete)
-            {
-                return ToolTelemetry.TraceFailureAndReturn(
-                    nameof(SearchCode),
-                    header + $"No matches observed for `{pattern}` in {rootsDisplay}. Absence is inconclusive.");
-            }
-
-            return ToolTelemetry.TraceAndReturn(
-                nameof(SearchCode),
-                header + $"No matches found for `{pattern}` in {rootsDisplay}.");
-        }
-
         var result = new StringBuilder(header);
-        result.AppendLine($"Found {run.Matches.Count} match(es) for `{pattern}` in {rootsDisplay}.");
         if (run.MaxResultsReached)
         {
-            result.AppendLine($"[!] Reached maxResults limit ({resolvedMaxResults}). Results are partial.");
+            result.AppendLine($"[!] Reached maxResults limit ({resolvedMaxResults}). Results are partial. Use countOnly=true to count beyond the limit.");
         }
 
         if (run.TimedOut)
@@ -859,10 +867,22 @@ public sealed class UtilityTools
             result.AppendLine($"[!] Search timed out after {maxScanSeconds}s. Results are partial.");
         }
 
-        if (run.ExitCode >= 2 && !run.MaxResultsReached && !run.TimedOut)
+        if (failed)
         {
             result.AppendLine($"[!] ripgrep exited with code {run.ExitCode}. Results are partial.");
+            if (!string.IsNullOrWhiteSpace(run.StdErr))
+            {
+                const int MaxErrorLength = 512;
+                result.AppendLine(run.StdErr.Length <= MaxErrorLength ? run.StdErr : run.StdErr[..MaxErrorLength] + "...");
+            }
         }
+
+        result.AppendLine(FormatSearchSummary(
+            run.MatchingLines,
+            session.CountOnly,
+            incomplete || failed || run.TimedOut || run.MaxResultsReached,
+            pattern,
+            rootsDisplay));
 
         result.AppendLine();
         foreach (var match in run.Matches)
@@ -873,20 +893,52 @@ public sealed class UtilityTools
         return ToolTelemetry.TraceAndReturn(
             nameof(SearchCode),
             result.ToString().TrimEnd(),
-            success: !incomplete && !run.TimedOut && (run.MaxResultsReached || run.ExitCode < 2));
+            success: !incomplete && !run.TimedOut && !failed);
     }
 
-    private static string MatchMode(bool useRegex, bool caseSensitive, int? requested, int effective)
+    private static string FormatSearchSummary(
+        long matchingLines,
+        bool countOnly,
+        bool partial,
+        string pattern,
+        string rootsDisplay,
+        bool noEligibleFiles = false)
+    {
+        var qualifier = partial ? "at least " : string.Empty;
+        var count = countOnly ? $"Matching lines: {qualifier}{matchingLines}. " : string.Empty;
+        if (matchingLines > 0)
+        {
+            return countOnly
+                ? $"{count}Searched for `{pattern}` in {rootsDisplay}."
+                : $"Found {qualifier}{matchingLines} match(es) for `{pattern}` in {rootsDisplay}.";
+        }
+
+        if (partial)
+        {
+            return $"{count}No matches observed for `{pattern}` in {rootsDisplay}. Absence is inconclusive.";
+        }
+
+        return noEligibleFiles
+            ? $"{count}No eligible files in {rootsDisplay}. Check `includeExtensions` and the search root."
+            : $"{count}No matches found for `{pattern}` in {rootsDisplay}.";
+    }
+
+    private static string MatchMode(bool useRegex, bool caseSensitive, int? requested, int? effective)
     {
         var mode = useRegex ? "regex" : "literal";
         var casing = caseSensitive ? "case-sensitive" : "case-insensitive";
+        if (effective is null)
+        {
+            return $"Match mode: {mode}. Matching is {casing}. countOnly: true. maxResults does not apply.";
+        }
+
         var limit = requested.HasValue && requested.Value != effective
             ? $"maxResults: {effective} (clamped from {requested})."
             : $"maxResults: {effective}.";
         return $"Match mode: {mode}. Matching is {casing}. {limit}";
     }
 
-    private string SearchCodeManagedWalk(
+    private async Task<string> SearchCodeManagedWalk(
         string pattern,
         CodeSearchSession session,
         string rootsDisplay,
@@ -938,14 +990,14 @@ public sealed class UtilityTools
             session,
             resolvedMaxResults,
             line => regex is null ? line.Contains(pattern, comparison) : regex.IsMatch(line));
-        scan.Scan(Directory.EnumerateFiles, File.ReadLines, cancellationToken);
+        await scan.ScanAsync(cancellationToken).ConfigureAwait(false);
 
         _logger.LogInformation(
             "SearchCode completed: scanId={ScanId} pattern={Pattern} roots={Roots} matches={Matches} scanned={FilesScanned} timedOut={TimedOut} fileErrors={FileErrors} directoryErrors={DirectoryErrors} directories={Directories} enumerated={FilesEnumerated} traversalMs={TraversalMs} readMs={ReadMs} elapsedMs={ElapsedMs}",
             session.Id,
             pattern,
             rootsDisplay,
-            scan.Matches.Count,
+            scan.MatchingLines,
             scan.FilesScanned,
             scan.TimedOut,
             scan.FileReadErrors,
@@ -954,7 +1006,7 @@ public sealed class UtilityTools
             scan.FilesEnumerated,
             (long)scan.TraversalTime.TotalMilliseconds,
             (long)scan.ReadingTime.TotalMilliseconds,
-            (long)session.Elapsed.TotalMilliseconds);
+            (long)scan.Elapsed.TotalMilliseconds);
 
         var report = FormatManagedSearch(scan, pattern, rootsDisplay, matchMode, maxScanSeconds);
         if (unusedRipgrepPathNote is not null)
@@ -1000,7 +1052,36 @@ public sealed class UtilityTools
             return $"`{roots[0]}`";
         }
 
+        const int MaxDisplayedRoots = 4;
+        if (roots.Count > MaxDisplayedRoots)
+        {
+            return $"{roots.Count} search roots (including `{roots[0]}`)";
+        }
+
         return string.Join("; ", roots.Select(static root => $"`{root}`"));
+    }
+
+    private static bool TryParseExcludedDirectories(string? names, out IReadOnlySet<string> exclusions)
+    {
+        exclusions = ExcludedDirectories;
+        if (names is null)
+        {
+            return true;
+        }
+
+        var combined = new HashSet<string>(ExcludedDirectories, ExcludedDirectories.Comparer);
+        foreach (var name in names.Split(',', StringSplitOptions.TrimEntries))
+        {
+            if (name is "" or "." or ".." || name.AsSpan().ContainsAny("*?[]{}\\/\"<>|:") || name.Any(char.IsControl))
+            {
+                return false;
+            }
+
+            combined.Add(name);
+        }
+
+        exclusions = combined;
+        return true;
     }
 
     private static bool TryParseExtensionFilter(
@@ -1422,20 +1503,61 @@ public sealed class UtilityTools
         }
     }
 
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
+    public Task<string> GetProjectGraph(string? workspacePath, CancellationToken cancellationToken) =>
+        GetProjectGraph(workspacePath, project: null, cancellationToken: cancellationToken);
+
     [McpServerTool(Name = "get_project_graph", Title = "GetProjectGraph")]
-    [Description("Builds a project-to-project dependency graph from the loaded workspace.")]
+    [Description("Project graph or one project's direct dependencies, dependents and optional inputs.")]
     public async Task<string> GetProjectGraph(
-        [Description("Optional .sln/.slnx/.csproj. When set, the workspace is loaded first.")] string? workspacePath = null,
+        [Description("Workspace to load first.")] string? workspacePath = null,
+        [Description("Exact name or project path.")] string? project = null,
+        [Description("List source paths for project.")] bool includeDocuments = false,
+        [Description("List metadata references for project.")] bool includeMetadataReferences = false,
+        [Description("Rows to skip across project sections.")] int offset = 0,
+        [Description("Project rows per page, 1–500.")] int pageSize = ProjectGraphReport.DefaultPageSize,
+        [Description("Summarize compiler diagnostics for project.")] bool includeCompilationHealth = false,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            if (!string.IsNullOrWhiteSpace(workspacePath))
+            if (offset < 0 || pageSize is < 1 or > 500)
             {
-                await _solutionManager.LoadAsync(workspacePath, cancellationToken);
+                return ToolTelemetry.TraceFailureAndReturn(
+                    nameof(GetProjectGraph),
+                    "Error: `offset` must be non-negative and `pageSize` must be between 1 and 500.");
             }
 
-            var solution = _solutionManager.GetCurrentSolution();
+            if (string.IsNullOrWhiteSpace(project)
+                && (includeDocuments || includeMetadataReferences || includeCompilationHealth
+                    || offset != 0 || pageSize != ProjectGraphReport.DefaultPageSize))
+            {
+                return ToolTelemetry.TraceFailureAndReturn(
+                    nameof(GetProjectGraph),
+                    "Error: Supply `project` to list inputs, check compilation health or page project details.");
+            }
+
+            workspacePath = string.IsNullOrWhiteSpace(workspacePath) ? null : workspacePath;
+            var loaded = workspacePath is null
+                ? null
+                : await _solutionManager.LoadAsync(workspacePath, cancellationToken).ConfigureAwait(false);
+            Solution? solution;
+            if (includeCompilationHealth)
+            {
+                solution = await _solutionManager.GetSanitizedPublishedSolutionAsync(cancellationToken).ConfigureAwait(false);
+                // A concurrent load may replace the workspace between loading it and synchronizing saved edits.
+                if (loaded is not null && solution is not null && solution.Id != loaded.Id)
+                {
+                    return ToolTelemetry.TraceFailureAndReturn(
+                        nameof(GetProjectGraph),
+                        "Error: The workspace changed while checking compilation health. Retry with the requested workspace.");
+                }
+            }
+            else
+            {
+                solution = loaded ?? _solutionManager.GetCurrentSolution();
+            }
+
             if (solution is null)
             {
                 return ToolTelemetry.TraceFailureAndReturn(
@@ -1443,20 +1565,29 @@ public sealed class UtilityTools
                     _solutionManager.FormatNoPublishedSolutionMessage("Error: No workspace loaded."));
             }
 
-            var sb = new StringBuilder();
-            foreach (var project in solution.Projects.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(project))
             {
-                var deps = project.ProjectReferences
-                    .Select(r => solution.GetProject(r.ProjectId)?.Name ?? r.ProjectId.ToString())
-                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-
-                sb.AppendLine($"{project.Name} -> {(deps.Count == 0 ? "(none)" : string.Join(", ", deps))}");
+                return ToolTelemetry.TraceAndReturn(nameof(GetProjectGraph), ProjectGraphReport.Overview(solution, cancellationToken));
             }
 
-            return ToolTelemetry.TraceAndReturn(nameof(GetProjectGraph), sb.ToString().TrimEnd());
+            var (selected, report) = ProjectGraphReport.ForProject(
+                solution,
+                workspacePath ?? solution.FilePath ?? _solutionManager.GetLoadedWorkspacePath(),
+                project.Trim(),
+                includeDocuments,
+                includeMetadataReferences,
+                offset,
+                pageSize,
+                cancellationToken);
+            if (includeCompilationHealth && selected is not null)
+            {
+                var health = await CompilationHealthReport.ForProjectAsync(selected, cancellationToken).ConfigureAwait(false);
+                report += Environment.NewLine + health;
+            }
+
+            return ToolTelemetry.TraceAndReturn(nameof(GetProjectGraph), report, success: selected is not null);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _logger.LogError(ex, "GetProjectGraph failed for {WorkspacePath}", workspacePath);
             return ToolTelemetry.TraceFailureAndReturn(nameof(GetProjectGraph), $"Error: {ex.Message}");
@@ -1465,38 +1596,11 @@ public sealed class UtilityTools
 
     [McpServerTool(Name = "tail_tool_log", Title = "TailToolLog")]
     [Description("Reads the latest MCP server log from the resolved user log directory.")]
-    public async Task<string> TailToolLog(
+    public Task<string> TailToolLog(
         [Description("Lines to return from the end.")] int lastNLines = 200,
         [Description("Case-insensitive keyword filter applied before the tail.")] string? filterKeyword = null,
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            var logsDirectory = ServerUserDirectories.FromEnvironment().LogDirectory;
-            if (!Directory.Exists(logsDirectory))
-            {
-                return ToolTelemetry.TraceFailureAndReturn(nameof(TailToolLog), $"Error: Logs directory not found: `{logsDirectory}`");
-            }
-
-            var latestLog = Directory.EnumerateFiles(logsDirectory, "mcp-*.log", SearchOption.TopDirectoryOnly)
-                .Select(f => new FileInfo(f))
-                .OrderByDescending(f => f.LastWriteTimeUtc)
-                .FirstOrDefault();
-
-            if (latestLog is null)
-            {
-                return ToolTelemetry.TraceAndReturn(nameof(TailToolLog), "No `mcp-*.log` files found.");
-            }
-
-            return await ReadLogTail(latestLog.FullName, lastNLines, filterKeyword, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "TailToolLog failed");
-            return ToolTelemetry.TraceFailureAndReturn(nameof(TailToolLog), $"Error ({ex.GetType().Name}): {ex.Message}");
-        }
-    }
+        CancellationToken cancellationToken = default) =>
+        ReadLogTailCore(nameof(TailToolLog), filePath: null, lastNLines, filterKeyword, cancellationToken);
 
     [McpServerTool(Name = "manage_agent_scratchpad", Title = "ManageAgentScratchpad")]
     [Description("Reads, writes, appends, or clears .agent_memory/scratchpad.md under process CWD. Writes files.")]
@@ -1595,6 +1699,73 @@ public sealed class UtilityTools
         {
             _logger.LogError(ex, "ManageAgentScratchpad failed for action {Action}", action);
             return ToolTelemetry.TraceFailureAndReturn(nameof(ManageAgentScratchpad), $"Error: {ex.Message}");
+        }
+    }
+
+    private Task<string> ReadLogTailCore(
+        string toolName,
+        string? filePath,
+        int lastNLines,
+        string? filterKeyword,
+        CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+
+        Task<string> Complete(string result, bool success = true)
+        {
+            ToolTelemetry.LogTailOutcome(toolName, result.Length, success, Stopwatch.GetElapsedTime(started));
+            return Task.FromResult(result);
+        }
+
+        try
+        {
+            if (string.IsNullOrWhiteSpace(filePath))
+            {
+                var logsDirectory = ServerUserDirectories.FromEnvironment().LogDirectory;
+                if (!Directory.Exists(logsDirectory))
+                {
+                    return Complete($"Error: Logs directory not found: `{logsDirectory}`", success: false);
+                }
+
+                filePath = Directory.EnumerateFiles(logsDirectory, "mcp-*.log", SearchOption.TopDirectoryOnly)
+                    .Select(path => new FileInfo(path))
+                    .OrderByDescending(file => file.LastWriteTimeUtc)
+                    .FirstOrDefault()?.FullName;
+                if (filePath is null)
+                {
+                    return Complete("No `mcp-*.log` files found.");
+                }
+            }
+
+            if (lastNLines <= 0)
+            {
+                return Complete("`lastNLines` must be greater than 0.", success: false);
+            }
+
+            var fullPath = _solutionManager.ResolvePathAgainstWorkspace(filePath);
+            if (!File.Exists(fullPath))
+            {
+                return Complete($"File not found: `{fullPath}`", success: false);
+            }
+
+            var result = LogTailReader.ReadTail(fullPath, lastNLines, filterKeyword, cancellationToken);
+            if (string.IsNullOrEmpty(result))
+            {
+                var hasFilter = !string.IsNullOrWhiteSpace(filterKeyword);
+                var filterInfo = hasFilter ? $" for filter `{filterKeyword}`" : string.Empty;
+                return Complete($"No lines found{filterInfo} in `{fullPath}`.");
+            }
+
+            return Complete(result);
+        }
+        catch (OperationCanceledException)
+        {
+            return Complete("Log tail read was cancelled.", success: false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError("{ToolName} failed with {ExceptionType}", toolName, ex.GetType().Name);
+            return Complete($"Error ({ex.GetType().Name}): {ex.Message}", success: false);
         }
     }
 

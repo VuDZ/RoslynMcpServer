@@ -4,6 +4,20 @@ Tracks MCP tools relevant to [`AGENTS.md.sample`](AGENTS.md.sample) (copy into a
 
 ### Unreleased
 
+- Managed `search_code` walks directories once, reads files concurrently with bounded buffering and reuses line buffers. Use `excludeDirectories` to skip child directories or `respectGitIgnore` to follow Git ignore rules.
+- `find_symbol_definition` and `find_symbol_references` check linked project contexts at a position. Select a binding by project name or project file path when a shared call resolves differently across projects.
+- `get_diagnostics_for_file` reports compiler diagnostics for each project containing a linked file. Use `project` to narrow the response to one project.
+- `find_symbol_references` and `find_usages` distinguish separate source types with the same fully qualified name while keeping linked declarations and overloads together.
+- `get_project_graph` accepts `includeCompilationHealth` to inspect compiler diagnostics and reference problems in one loaded project.
+
+- `read_log_tail` and `tail_tool_log` no longer copy matching lines or filter values into the server log, including with full output logging.
+- Managed `search_code` results include a scan ID and timing breakdown on timeout or I/O failures. Repeated failures are grouped by exception and error code.
+- `find_implementations` shows derived interfaces alongside implementing types. Linked declarations share one entry with project names, including when counting distinct types across base groups.
+- `search_code` reports a lower bound when a listing stops early. Set `countOnly: true` to count matching lines beyond the listing limit. Check the reported coverage before using the total.
+- `get_diagnostics_for_file` accepts a 1-based `line` to show active preprocessor symbols and line activity in each project. Position lookups explain when conditional compilation excludes the target.
+- `get_project_graph` can show who references a selected project and list its source files and metadata references.
+- `get_class_skeleton` keeps region directives separate from member signatures. Directory scans in `get_code_skeleton` can continue past the first 20 files.
+
 - `search_code` includes linked C# sources outside the search roots and keeps explicit directories scoped to their tree. Results show case sensitivity and the effective limit. The managed search log separates directory traversal from file reads.
 - `find_symbol_definition` reports grouped entries first and suggests `symbolKind` on mixed results. A position needs a column or a name matching one identifier. An unresolved identifier inside a lambda reports the binding failure.
 - `find_symbol_references` and `find_usages` group linked sites by physical span and show which projects resolved the reference. Repeated compilations of one signature no longer inflate overload counts.

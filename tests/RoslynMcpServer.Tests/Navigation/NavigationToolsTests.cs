@@ -237,6 +237,61 @@ public sealed class NavigationToolsTests
     }
 
     [Fact]
+    public async Task Implementations_group_linked_bases_and_relations_before_paging()
+    {
+        await using var fixture = await Fixture.CreateAsync(
+            additionalSource: """
+                namespace Demo;
+                public interface IBase { }
+                public interface IChild : IBase { }
+                public class Route : IChild { }
+                """,
+            linkAdditionalSource: true);
+
+        var direct = await fixture.Tools.FindImplementations("IBase", transitive: false);
+        Assert.Contains("`global::Demo.IBase` | Projects: App, Linked", direct, StringComparison.Ordinal);
+        Assert.Contains("Found **1** type(s)", direct, StringComparison.Ordinal);
+        Assert.Contains("1. `IChild` (derived interface) | Projects: App, Linked", direct, StringComparison.Ordinal);
+        Assert.DoesNotContain("Route", direct, StringComparison.Ordinal);
+
+        var firstPage = await fixture.Tools.FindImplementations("Demo.IBase", maxResults: 1, preview: true);
+        Assert.Contains("Found **2** type(s)", firstPage, StringComparison.Ordinal);
+        Assert.Contains("Showing 1 of 2 type(s)", firstPage, StringComparison.Ordinal);
+        Assert.Contains("public interface IChild : IBase", firstPage, StringComparison.Ordinal);
+        var cursor = firstPage.Split('`').Single(part => Guid.TryParseExact(part, "N", out _));
+        var tail = await fixture.Tools.FindImplementations("Demo.IBase", overflowCursor: cursor);
+        Assert.Contains("2. `Route` (class implementation) | Projects: App, Linked", tail, StringComparison.Ordinal);
+        Assert.Contains("public class Route : IChild", tail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Implementations_distinguish_direct_and_transitive_diamond_relations()
+    {
+        await using var fixture = await Fixture.CreateAsync(additionalSource: """
+            namespace Demo;
+            public interface IRoot { }
+            public interface ILeft : IRoot { }
+            public interface IRight : IRoot { }
+            public interface ILeaf : ILeft, IRight { }
+            public struct Value : IRoot { }
+            public class Route : ILeaf { }
+            """);
+
+        var direct = await fixture.Tools.FindImplementations("IRoot", transitive: false);
+        Assert.Contains("Found **3** type(s)", direct, StringComparison.Ordinal);
+        Assert.Contains("`ILeft` (derived interface)", direct, StringComparison.Ordinal);
+        Assert.Contains("`IRight` (derived interface)", direct, StringComparison.Ordinal);
+        Assert.Contains("`Value` (struct implementation)", direct, StringComparison.Ordinal);
+        Assert.DoesNotContain("`ILeaf`", direct, StringComparison.Ordinal);
+        Assert.DoesNotContain("`Route`", direct, StringComparison.Ordinal);
+
+        var transitive = await fixture.Tools.FindImplementations("IRoot", transitive: true);
+        Assert.Contains("Found **5** type(s)", transitive, StringComparison.Ordinal);
+        Assert.Contains("`ILeaf` (derived interface)", transitive, StringComparison.Ordinal);
+        Assert.Contains("`Route` (class implementation)", transitive, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Implementations_count_shared_class_once_and_keep_both_relations_in_overflow()
     {
         await using var fixture = await Fixture.CreateAsync(additionalSource: """
@@ -247,12 +302,13 @@ public sealed class NavigationToolsTests
             public class Provider : IProvider<string> { }
             """);
 
-        var firstPage = await fixture.Tools.FindImplementations("IProvider", maxResults: 3);
-        Assert.Contains("Found **2** matching base type(s), **1** unique related type(s).", firstPage, StringComparison.Ordinal);
+        var firstPage = await fixture.Tools.FindImplementations("IProvider", maxResults: 4);
+        Assert.Contains("Found **2** matching base type(s), **2** unique related type(s).", firstPage, StringComparison.Ordinal);
         Assert.Contains("### `Demo.IProvider` (interface)", firstPage, StringComparison.Ordinal);
         Assert.Contains("### `Demo.IProvider<T>` (interface)", firstPage, StringComparison.Ordinal);
-        Assert.Contains("Showing 3 of 4 line(s)", firstPage, StringComparison.Ordinal);
-        Assert.Contains("1. `Provider`", firstPage, StringComparison.Ordinal);
+        Assert.Contains("Showing 4 of 5 line(s)", firstPage, StringComparison.Ordinal);
+        Assert.Contains("1. `IProvider<T>` (derived interface)", firstPage, StringComparison.Ordinal);
+        Assert.Contains("2. `Provider` (class implementation)", firstPage, StringComparison.Ordinal);
 
         var cursor = firstPage.Split('`').Single(part => Guid.TryParseExact(part, "N", out _));
         var tail = await fixture.Tools.FindImplementations("IProvider", overflowCursor: cursor);
@@ -260,7 +316,8 @@ public sealed class NavigationToolsTests
 
         var direct = await fixture.Tools.FindImplementations("Demo.IProvider", transitive: false);
         Assert.Contains("**Base symbol:** `IProvider` (interface)", direct, StringComparison.Ordinal);
-        Assert.DoesNotContain("1. `Provider`", direct, StringComparison.Ordinal);
+        Assert.Contains("1. `IProvider<T>` (derived interface)", direct, StringComparison.Ordinal);
+        Assert.DoesNotContain("`Provider`", direct, StringComparison.Ordinal);
         Assert.DoesNotContain("matching base type(s)", direct, StringComparison.Ordinal);
 
         var generic = await fixture.Tools.FindImplementations("Demo.IProvider<T>", transitive: false);

@@ -101,6 +101,37 @@ public sealed class UtilityToolsSearchCodeRipgrepTests : IDisposable
     }
 
     [Fact]
+    public async Task Count_only_sums_per_file_line_counts_instead_of_occurrences_or_rows()
+    {
+        var arguments = RipgrepRunner.BuildSharedArgumentPrefix(
+            "value",
+            useRegex: false,
+            caseSensitive: false,
+            includeAllExtensions: false,
+            extensions: [".cs"],
+            countOnly: true);
+        using var output = new StringReader("501\n2\r\n2147483647\n");
+
+        var count = await RipgrepRunner.ReadCountsAsync(output, CancellationToken.None);
+
+        Assert.Contains("--count --no-filename ", arguments);
+        Assert.DoesNotContain("--count-matches", arguments);
+        Assert.DoesNotContain("--line-number", arguments);
+        Assert.Contains("--fixed-strings -i --iglob *.cs ", arguments);
+        Assert.Equal(2147484150L, count);
+    }
+
+    [Theory]
+    [InlineData("1\nfile.cs:2\n")]
+    [InlineData("-1\n")]
+    [InlineData("9223372036854775807\n1\n")]
+    public async Task Invalid_counts_cannot_produce_a_complete_total(string text)
+    {
+        using var output = new StringReader(text);
+        await Assert.ThrowsAsync<InvalidDataException>(() => RipgrepRunner.ReadCountsAsync(output, CancellationToken.None));
+    }
+
+    [Fact]
     public void TryParseMatchLine_formats_to_managed_output()
     {
         var ok = RipgrepRunner.TryParseMatchLine(

@@ -77,7 +77,7 @@ public static class McpToolHelpCatalog
             },
             ["get_code_skeleton"] = new()
             {
-                Workflow = "Pass a .cs file or scan a directory recursively (up to 20 files). Set includeTests=true to include Test/Tests directories. Directory scans always skip bin/obj.",
+                Workflow = "Pass a .cs file or scan a directory recursively. For directories, set pageSize (1–100, default 20) and pass the next offset to continue. Set includeTests=true to include Test/Tests directories. Directory scans always skip bin/obj.",
                 Pitfalls = "Does not accept assemblyName/typeName. Method bodies are stripped.",
                 RelatedTools = ["get_class_skeleton", "get_decompiled_class_skeleton"],
             },
@@ -89,13 +89,13 @@ public static class McpToolHelpCatalog
             ["get_diagnostics_for_file"] = new()
             {
                 Prerequisites = "Requires load_workspace.",
-                Workflow = "Use the returned id/line/column with get_code_fixes.",
+                Workflow = "A linked file reports compiler diagnostics per project. Pass project (exact name or project file path) to select one. Pass line (1-based) to check #if symbols and line activity in each selected project. Use the returned id/line/column with get_code_fixes.",
                 RelatedTools = ["get_code_fixes", "apply_code_fix"],
             },
             ["find_symbol_definition"] = new()
             {
                 Prerequisites = "Requires load_workspace.",
-                Workflow = "Omit filePath for solution-wide name search (case-insensitive). Pass filePath without line to select the single declaration in that file. For a position, pass filePath+line with either a 1-based column or a symbolName matching exactly one identifier on that line. For solution-wide searches, symbolKind accepts type, method, property, field or event. Shared declarations list their projects together. Optional preview appends source text (max 400 chars; config preview, else false). Optional maxResults/overflowCursor (default 50 or ROSLYN_MCP_MAX_RESULTS, 1–500).",
+                Workflow = "Omit filePath for solution-wide name search (case-insensitive). Pass filePath without line to select the single declaration in that file. For a position, pass filePath+line with either a 1-based column or a symbolName matching exactly one identifier on that line. For linked files, pass project (exact name or project file path) to select a binding when contexts differ. For solution-wide searches, symbolKind accepts type, method, property, field or event. Shared declarations list their projects together. Optional preview appends source text (max 400 chars; config preview, else false). Optional maxResults/overflowCursor (default 50 or ROSLYN_MCP_MAX_RESULTS, 1–500).",
                 Pitfalls = "File without line is case-sensitive; several declarations → error listing FQN and identifier line:column (no silent first). Solution-wide name search stays case-insensitive. line without filePath is an error. Unsaved buffers are ignored. Over maxResults: pass overflowCursor for the next chunk (remainder not dropped).",
                 RelatedTools = ["find_usages", "find_symbol_references", "search_code"],
             },
@@ -109,14 +109,14 @@ public static class McpToolHelpCatalog
             ["find_symbol_references"] = new()
             {
                 Prerequisites = "Requires load_workspace.",
-                Workflow = "Omit filePath for solution-wide name/FQN search (case-insensitive). Pass filePath without line to select the single declaration in that file (case-sensitive). For a position, pass filePath+line with either a 1-based column or a symbolName matching exactly one identifier on that line. Optional maxResults/preview/overflowCursor. Optional directOnly (default false) with filePath filters class virtual/abstract/override calls to direct receivers.",
-                Pitfalls = "File without line: several declarations → error listing FQN and identifier line:column (no silent first). directOnly: true without filePath is an error. FQN miss lists candidates and does not fall back to simple name. Overloads share one FQN group. Linked references share one row per source span within each group. Unbound calls can be missing. Check get_diagnostics_for_file on the caller and compare search_code. Over maxResults: pass overflowCursor for the next chunk.",
+                Workflow = "Omit filePath for solution-wide name/FQN search (case-insensitive). Pass filePath without line to select the single declaration in that file (case-sensitive). For a position, pass filePath+line with either a 1-based column or a symbolName matching exactly one identifier on that line. For linked files, pass project (exact name or project file path) to select a binding when contexts differ. Optional maxResults/preview/overflowCursor. Optional directOnly (default false) with filePath filters class virtual/abstract/override calls to direct receivers.",
+                Pitfalls = "File without line: several declarations → error listing FQN and identifier line:column (no silent first). directOnly: true without filePath is an error. FQN miss lists candidates and does not fall back to simple name. Overloads on one type share a group. Separate source types with the same FQN have distinct groups. Linked references share one row per source span within each group. Unbound calls can be missing. Check get_diagnostics_for_file on the caller and compare search_code. Over maxResults: pass overflowCursor for the next chunk.",
                 RelatedTools = ["find_usages", "find_symbol_definition"],
             },
             ["find_implementations"] = new()
             {
                 Prerequisites = "Requires load_workspace.",
-                Workflow = "Find types that implement an interface or derive from a base. Short names list a section per base and the summary counts distinct related types. Copy the qualified name from the section, including type parameters, to select that base. Transitive by default. Optional maxResults/preview/overflowCursor.",
+                Workflow = "Find implementing types, derived interfaces and subclasses. Use transitive=false for direct relationships. Linked declarations list their projects. Short names list a section per base and the summary counts distinct related types. Copy the qualified name from the section, including type parameters, to select that base. Transitive by default. Optional maxResults/preview/overflowCursor.",
                 Pitfalls = "Do not use find_usages or text search. A qualified name without type parameters prefers the non-generic declaration or matches an unambiguous generic declaration. A qualified-name miss lists candidates. Over maxResults stores the remainder behind overflowCursor.",
                 RelatedTools = ["find_usages", "find_symbol_definition"],
             },
@@ -178,8 +178,16 @@ public static class McpToolHelpCatalog
             },
             ["search_code"] = new()
             {
-                Workflow = "Omit directoryPath to search the workspace roots and linked sources. Supply a directory to restrict the search. The default managed walk ignores case unless caseSensitive=true. The result limit is capped at 500. Use cs, .cs or *.cs in extension lists, or * alone for all files. Pass useRipgrep=true to run rg only (no fallback).",
-                Pitfalls = "Not for finding where a symbol is declared — use find_symbol_definition. Managed walk skips bin, obj, .git, and .vs. Check scanned counts and partial warnings before concluding absence. Ripgrep may skip hidden and gitignored files.",
+                Workflow = "Omit directoryPath to search the workspace roots and linked sources. Supply a directory to restrict the search. "
+                    + "The managed walk ignores case unless caseSensitive=true. A capped listing (at most 500 lines) gives a lower bound. Set countOnly=true to count matching lines beyond the cap without listing them. "
+                    + "Use cs, .cs or *.cs in extension lists, or * alone for all files. "
+                    + "Use excludeDirectories to add comma-separated, case-insensitive child names to bin, obj, .git and .vs. "
+                    + "A root is entered even if its own name matches. Linked sources are checked against all ancestor names. "
+                    + "Set respectGitIgnore=true to run Git in each worktree. Nested rules and negations apply to untracked files. "
+                    + "Tracked files still qualify. Git rules apply even inside an explicit root and to linked files.",
+                Pitfalls = "Use find_symbol_definition for declarations. Git filtering requires Git on PATH and a worktree for each input. "
+                    + "Pass useRipgrep=true to run rg alone, without either managed filter. Ripgrep may skip hidden and gitignored files. "
+                    + "Check scanned counts and partial warnings before treating a count as exact or concluding absence.",
                 RelatedTools = ["find_symbol_definition", "find_usages"],
             },
             ["list_directory_tree"] = new()
@@ -354,6 +362,7 @@ public static class McpToolHelpCatalog
             ["get_project_graph"] = new()
             {
                 Prerequisites = "Requires a loaded workspace, or pass workspacePath to load one.",
+                Workflow = "Omit project for the graph. Pass an exact project name or project file path for direct dependencies and dependents. Add includeDocuments or includeMetadataReferences for project inputs. Set includeCompilationHealth=true to check compiler errors, warnings, predefined types and references for that project. Continue with the next offset and the same options.",
                 RelatedTools = ["list_projects"],
             },
             ["rename_project"] = new()

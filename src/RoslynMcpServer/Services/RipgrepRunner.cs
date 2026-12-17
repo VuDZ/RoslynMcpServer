@@ -32,7 +32,11 @@ internal static class RipgrepRunner
         bool MaxResultsReached,
         int ExitCode,
         string StdErr,
-        int SkippedLinkedDirectories = 0);
+        int SkippedLinkedDirectories = 0,
+        long CountedLines = 0)
+    {
+        internal long MatchingLines => CountedLines + Matches.Count;
+    }
 
     /// <summary>
     /// Resolves the ripgrep binary. Prefers <paramref name="argumentPath"/>, then <paramref name="configPath"/>,
@@ -201,10 +205,12 @@ internal static class RipgrepRunner
             useRegex,
             caseSensitive,
             session.Filter.IncludeAll,
-            session.Filter.Extensions);
+            session.Filter.Extensions,
+            session.CountOnly);
         var (inputs, skippedDirectories) = GetSearchPaths(session, roots, cancellationToken);
         var batches = PackRootBatches(sharedPrefix, inputs, WindowsCommandLineSoftLimit);
-        var matches = new List<MatchLine>(Math.Min(maxResults, 200));
+        var matches = new List<MatchLine>(session.CountOnly ? 0 : Math.Min(maxResults, 200));
+        long countedLines = 0;
         var stderrParts = new List<string>();
         var timedOut = session.Expired;
         var cancelled = false;
@@ -229,6 +235,7 @@ internal static class RipgrepRunner
                     binaryPath,
                     batch,
                     maxResults - matches.Count,
+                    session.CountOnly,
                     remaining,
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -246,6 +253,7 @@ internal static class RipgrepRunner
             }
 
             matches.AddRange(batchResult.Matches);
+            countedLines += batchResult.CountedLines;
             if (batchResult.TimedOut)
             {
                 timedOut = true;
@@ -272,7 +280,8 @@ internal static class RipgrepRunner
             matches.Count >= maxResults,
             exitCode,
             string.Join(Environment.NewLine, stderrParts).Trim(),
-            skippedDirectories);
+            skippedDirectories,
+            countedLines);
     }
 
     internal static (IReadOnlyList<string> Paths, int SkippedLinkedDirectories) GetSearchPaths(
@@ -354,10 +363,13 @@ internal static class RipgrepRunner
         bool useRegex,
         bool caseSensitive,
         bool includeAllExtensions,
-        IReadOnlyCollection<string> extensions)
+        IReadOnlyCollection<string> extensions,
+        bool countOnly = false)
     {
         var sb = new StringBuilder(256);
-        sb.Append("--line-number --with-filename --no-heading --color never");
+        // --count emits one number per file with hits. --count-matches would count repeated text on a line.
+        sb.Append(countOnly ? "--count --no-filename" : "--line-number --with-filename --no-heading");
+        sb.Append(" --color never");
         if (!useRegex)
         {
             sb.Append(" --fixed-strings");
@@ -385,10 +397,31 @@ internal static class RipgrepRunner
         return sb.ToString();
     }
 
+    internal static async Task<long> ReadCountsAsync(TextReader output, CancellationToken cancellationToken)
+    {
+        long total = 0;
+        var invalid = false;
+        while (await output.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+        {
+            if (!long.TryParse(line, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var count)
+                || count > long.MaxValue - total)
+            {
+                // Drain stdout before reporting the error so the process cannot block writing to a full pipe.
+                invalid = true;
+                continue;
+            }
+
+            total += count;
+        }
+
+        return invalid ? throw new InvalidDataException("Unexpected ripgrep line count.") : total;
+    }
+
     private static async Task<RunResult> RunOneBatchAsync(
         string binaryPath,
         string arguments,
         int maxResults,
+        bool countOnly,
         TimeSpan? timeout,
         CancellationToken cancellationToken)
     {
@@ -411,8 +444,9 @@ internal static class RipgrepRunner
             throw new InvalidOperationException($"Failed to start `{binaryPath}`.");
         }
 
-        var matches = new List<MatchLine>(Math.Min(maxResults, 200));
-        var stdoutTask = ReadMatchesAsync(process, matches, maxResults, CancellationToken.None);
+        var matches = new List<MatchLine>(countOnly ? 0 : Math.Min(maxResults, 200));
+        var counts = countOnly ? ReadCountsAsync(process.StandardOutput, CancellationToken.None) : Task.FromResult(0L);
+        var stdoutTask = countOnly ? counts : ReadMatchesAsync(process, matches, maxResults, CancellationToken.None);
         var stderrTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
 
         try
@@ -427,7 +461,8 @@ internal static class RipgrepRunner
                     Cancelled: false,
                     MaxResultsReached: matches.Count >= maxResults,
                     ExitCode: process.HasExited ? process.ExitCode : 0,
-                    StdErr: stderr);
+                    StdErr: stderr,
+                    CountedLines: await counts.ConfigureAwait(false));
             }
 
             TryKillProcessTree(process);
@@ -439,7 +474,8 @@ internal static class RipgrepRunner
                 Cancelled: false,
                 MaxResultsReached: matches.Count >= maxResults,
                 ExitCode: process.HasExited ? process.ExitCode : -1,
-                StdErr: timedOutStderr);
+                StdErr: timedOutStderr,
+                CountedLines: counts.IsCompletedSuccessfully ? await counts.ConfigureAwait(false) : 0);
         }
         catch (OperationCanceledException)
         {

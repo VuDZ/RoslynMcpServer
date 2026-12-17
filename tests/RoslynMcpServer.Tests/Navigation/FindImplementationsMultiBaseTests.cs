@@ -1,9 +1,8 @@
 using System.Runtime.InteropServices;
-using System.Text;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.FindSymbols;
 using Microsoft.CodeAnalysis.Text;
 using RoslynMcpServer.Services;
+using Tools = RoslynMcpServer.Tools;
 using Xunit;
 
 namespace RoslynMcpServer.Tests.Navigation;
@@ -173,6 +172,70 @@ public sealed class FindImplementationsMultiBaseTests
         Assert.Contains("(no implementations)", text, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Same_qualified_names_in_different_source_files_remain_separate()
+    {
+        const string Source = """
+            namespace Demo;
+            public interface IBase { }
+            public class Route : IBase { }
+            """;
+        using var ctx = Fixture.Create(Source);
+        var original = ctx.Solution.Projects.Single();
+        var other = ctx.Solution
+            .AddProject("Independent", "Independent", LanguageNames.CSharp)
+            .AddMetadataReferences(original.MetadataReferences)
+            .AddDocument("Independent.cs", SourceText.From(Source), filePath: Path.Combine(Path.GetTempPath(), "Independent.cs"));
+
+        var text = await FormatFindImplementationsAsync(other.Project.Solution, "Demo.IBase", transitive: false);
+
+        Assert.Contains("Found **2** matching base type(s), **2** unique related type(s).", text, StringComparison.Ordinal);
+        Assert.Contains("`Route` (class implementation) | Projects: Independent", text, StringComparison.Ordinal);
+        Assert.Contains("`Route` (class implementation) | Projects: Implementations.Tests", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Same_named_projects_are_identifiable_across_sections_and_conditional_links()
+    {
+        using var workspace = new AdhocWorkspace();
+        var solution = workspace.CurrentSolution;
+        var root = Path.GetTempPath();
+        var child = SourceText.From("""
+            #if CHILD
+            namespace Demo;
+            public interface IChild : IBase { }
+            #endif
+            """);
+        foreach (var folder in new[] { "One", "Two" })
+        {
+            var options = Microsoft.CodeAnalysis.CSharp.CSharpParseOptions.Default;
+            var info = ProjectInfo.Create(
+                ProjectId.CreateNewId(),
+                VersionStamp.Create(),
+                "Shared",
+                folder,
+                LanguageNames.CSharp,
+                filePath: Path.Combine(root, folder, "Shared.csproj"),
+                parseOptions: folder == "One" ? options.WithPreprocessorSymbols("CHILD") : options,
+                metadataReferences: [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]);
+            var project = solution.AddProject(info).GetProject(info.Id)!;
+            var declaration = project.AddDocument(
+                "Base.cs",
+                "namespace Demo; public interface IBase { }",
+                filePath: Path.Combine(root, folder, "Base.cs"));
+            solution = declaration.Project.AddDocument("Child.cs", child, filePath: Path.Combine(root, "Child.cs")).Project.Solution;
+        }
+
+        var text = await FormatFindImplementationsAsync(solution, "Demo.IBase", transitive: false);
+
+        var first = Path.Combine(root, "One", "Shared.csproj");
+        var second = Path.Combine(root, "Two", "Shared.csproj");
+        const string Heading = "### `Demo.IBase` (interface) — direct implementations | Projects: Shared";
+        Assert.Contains($"{Heading} ({first})", text, StringComparison.Ordinal);
+        Assert.Contains($"{Heading} ({second})", text, StringComparison.Ordinal);
+        Assert.Contains($"`IChild` (derived interface) | Projects: Shared ({first}) —", text, StringComparison.Ordinal);
+    }
+
     private static async Task<string> FormatFindImplementationsAsync(
         Solution solution,
         string symbolName,
@@ -192,67 +255,21 @@ public sealed class FindImplementationsMultiBaseTests
             .OrderBy(t => SymbolDeclarationResolver.GetSymbolFqn(t), StringComparer.Ordinal)
             .ToList();
 
-        var sections = new List<ImplementationListingFormatter.BaseSection>();
+        var matches = new List<(INamedTypeSymbol Base, IEnumerable<INamedTypeSymbol> Related)>();
         foreach (var type in typeSymbols)
         {
-            IEnumerable<INamedTypeSymbol> related = type.TypeKind switch
-            {
-                TypeKind.Interface => await SymbolFinder.FindImplementationsAsync(
-                    type, solution, transitive, projects: null, CancellationToken.None),
-                TypeKind.Class or TypeKind.Struct => await SymbolFinder.FindDerivedClassesAsync(
-                    type, solution, transitive, projects: null, CancellationToken.None),
-                _ => []
-            };
-
-            var relatedLines = related
-                .Distinct(SymbolEqualityComparer.Default)
-                .Cast<INamedTypeSymbol>()
-                .OrderBy(t => t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), StringComparer.Ordinal)
-                .Select(t => ImplementationListingFormatter.ToRelatedTypeLine(t))
-                .ToList();
-
-            sections.Add(
-                new ImplementationListingFormatter.BaseSection(
-                    SymbolDeclarationResolver.GetSymbolFqn(type),
-                    ImplementationListingFormatter.GetTypeKindLabel(type),
-                    ImplementationListingFormatter.GetSearchMode(type.TypeKind, transitive),
-                    type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
-                    type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                    relatedLines));
+            var related = await Tools.NavigationTools.FindRelatedTypesAsync(type, solution, transitive, CancellationToken.None);
+            matches.Add((type, related));
         }
 
-        var sb = new StringBuilder();
-        if (sections.Count == 1)
-        {
-            var section = sections[0];
-            ImplementationListingFormatter.AppendSingleTypeHeader(sb, symbolName, section);
-            if (section.RelatedTypes.Count == 0)
-            {
-                sb.AppendLine($"No {section.SearchMode} were found in the solution.");
-                return sb.ToString().TrimEnd();
-            }
-
-            sb.AppendLine($"Found **{section.RelatedTypes.Count}** type(s):");
-            sb.AppendLine();
-            foreach (var line in ImplementationListingFormatter.BuildNumberedRelatedLines(section.RelatedTypes))
-            {
-                sb.AppendLine(line);
-            }
-
-            return sb.ToString().TrimEnd();
-        }
-
-        ImplementationListingFormatter.AppendMultiTypeHeader(
-            sb,
+        return await ImplementationListingFormatter.FormatAsync(
+            solution,
             symbolName,
-            sections.Count,
-            sections.Sum(s => s.RelatedTypes.Count));
-        foreach (var line in ImplementationListingFormatter.BuildMultiSectionLines(sections))
-        {
-            sb.AppendLine(line);
-        }
-
-        return sb.ToString().TrimEnd();
+            matches,
+            transitive,
+            maxResults: 50,
+            preview: false,
+            CancellationToken.None);
     }
 
     private sealed class Fixture : IDisposable

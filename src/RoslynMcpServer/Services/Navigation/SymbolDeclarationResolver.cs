@@ -242,7 +242,8 @@ internal static class SymbolDeclarationResolver
             var legacyMatches = candidates
                 .Where(type => string.Equals(GetSymbolFqn(type), qualifiedName, StringComparison.Ordinal))
                 .ToArray();
-            if (legacyMatches.Length == 1)
+            var comparer = ImplementationTypeComparer.Instance;
+            if (legacyMatches.Length > 0 && legacyMatches.All(type => comparer.Equals(type, legacyMatches[0])))
             {
                 return (legacyMatches, null);
             }
@@ -250,7 +251,7 @@ internal static class SymbolDeclarationResolver
             // A nested declaration can have its own arity of zero in a generic container.
             // Apply that preference only when the containing type is unambiguous.
             if (legacyMatches.Length > 1 && legacyMatches.All(type =>
-                    SymbolEqualityComparer.Default.Equals(type.ContainingType, legacyMatches[0].ContainingType)))
+                    comparer.Equals(type.ContainingType, legacyMatches[0].ContainingType)))
             {
                 var nonGeneric = legacyMatches.Where(type => type.Arity == 0).ToArray();
                 if (nonGeneric.Length > 0)

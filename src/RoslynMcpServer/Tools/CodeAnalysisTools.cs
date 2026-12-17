@@ -76,10 +76,20 @@ public sealed class CodeAnalysisTools
             $"```csharp{Environment.NewLine}{skeleton}{Environment.NewLine}```");
     }
 
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
+    public Task<string> GetDiagnosticsForFile(string filePath, CancellationToken cancellationToken) =>
+        GetDiagnosticsForFile(filePath, line: null, project: null, cancellationToken);
+
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
+    public Task<string> GetDiagnosticsForFile(string filePath, int? line, CancellationToken cancellationToken) =>
+        GetDiagnosticsForFile(filePath, line, project: null, cancellationToken);
+
     [McpServerTool(Name = "get_diagnostics_for_file", Title = "Get diagnostics for file")]
-    [Description("Returns compiler warnings and errors for a .cs file in the loaded workspace. Requires load_workspace.")]
+    [Description("File warnings and errors per project. Requires load_workspace.")]
     public async Task<string> GetDiagnosticsForFile(
-        [Description("Path to a .cs file in the loaded workspace.")] string filePath,
+        [Description("Workspace .cs file.")] string filePath,
+        [Description("1-based. Adds line activity and preprocessor symbols.")] int? line = null,
+        [Description("Exact project name or project file path. Default all containing projects.")] string? project = null,
         CancellationToken cancellationToken = default)
     {
         try
@@ -87,6 +97,11 @@ public sealed class CodeAnalysisTools
             if (string.IsNullOrWhiteSpace(filePath))
             {
                 return ToolTelemetry.TraceFailureAndReturn(nameof(GetDiagnosticsForFile), "Error: `filePath` is empty.");
+            }
+
+            if (line is < 1)
+            {
+                return ToolTelemetry.TraceFailureAndReturn(nameof(GetDiagnosticsForFile), $"Line must be >= 1 (got {line}).");
             }
 
             var fullPath = _solutionManager.ResolvePathAgainstWorkspace(filePath);
@@ -111,37 +126,49 @@ public sealed class CodeAnalysisTools
                     $"Document was not found in the active workspace: `{fullPath}`.");
             }
 
-            var semanticModel = await document.GetSemanticModelAsync(cancellationToken);
-            if (semanticModel is null)
+            var (documents, selectionError) = LinkedDocumentSelector.Select(
+                document,
+                project,
+                _solutionManager.GetLoadedWorkspacePath());
+            if (selectionError is not null)
             {
-                return ToolTelemetry.TraceFailureAndReturn(
-                    nameof(GetDiagnosticsForFile),
-                    $"Could not obtain semantic model for `{fullPath}`.");
+                return ToolTelemetry.TraceFailureAndReturn(nameof(GetDiagnosticsForFile), selectionError);
             }
 
-            var diagnostics = semanticModel.GetDiagnostics()
-                .Where(d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning)
-                .ToList();
-
-            if (diagnostics.Count == 0)
+            var report = new StringBuilder();
+            if (line is int lineNumber)
             {
-                return ToolTelemetry.TraceAndReturn(
-                    nameof(GetDiagnosticsForFile),
-                    $"No compiler errors or warnings found for `{fullPath}`.");
-            }
-
-            var lines = diagnostics
-                .Select(d =>
+                var error = await AppendCompilationContextAsync(report, documents, lineNumber, cancellationToken);
+                if (error is not null)
                 {
-                    var start = d.Location.GetLineSpan().StartLinePosition;
-                    return $"[{d.Severity}] Line {start.Line + 1}, Col {start.Character + 1}: ({d.Id}) {d.GetMessage()}";
-                })
-                .ToList();
+                    return ToolTelemetry.TraceFailureAndReturn(nameof(GetDiagnosticsForFile), error);
+                }
+            }
 
-            var header = $"Diagnostics for `{fullPath}` ({diagnostics.Count}). Use get_code_fixes with diagnosticId, line, and column.";
-            return ToolTelemetry.TraceAndReturn(
-                nameof(GetDiagnosticsForFile),
-                header + Environment.NewLine + string.Join(Environment.NewLine, lines));
+            foreach (var file in documents)
+            {
+                var model = await file.GetSemanticModelAsync(cancellationToken);
+                if (model is null)
+                {
+                    return ToolTelemetry.TraceFailureAndReturn(
+                        nameof(GetDiagnosticsForFile),
+                        $"Could not obtain semantic model for `{fullPath}` in `{ProjectLabel(file)}`.");
+                }
+
+                if (file != documents[0])
+                {
+                    report.AppendLine();
+                }
+
+                if (documents.Length > 1 || line is not null || project is not null)
+                {
+                    report.AppendLine($"Whole-file diagnostics for project `{ProjectLabel(file)}`:");
+                }
+
+                AppendDiagnostics(report, model, fullPath, cancellationToken);
+            }
+
+            return ToolTelemetry.TraceAndReturn(nameof(GetDiagnosticsForFile), report.ToString());
         }
         catch (Exception ex)
         {
@@ -572,6 +599,62 @@ public sealed class CodeAnalysisTools
         }
     }
 
+    private static string ProjectLabel(Document document) =>
+        NavigationListingHelper.FormatReferenceProjects(document, [document.Project]) ?? document.Project.Name;
+
+    private static async Task<string?> AppendCompilationContextAsync(
+        StringBuilder report,
+        Document[] documents,
+        int lineNumber,
+        CancellationToken cancellationToken)
+    {
+        report.AppendLine($"Conditional compilation at line {lineNumber} (symbols at start of line):");
+        foreach (var file in documents)
+        {
+            var project = ProjectLabel(file);
+            var text = await file.GetTextAsync(cancellationToken);
+            if (!SourcePositionHelper.TryGetLine(text, lineNumber, out var line, out var error))
+            {
+                return $"`{project}`: {error}";
+            }
+
+            if (await file.GetSyntaxRootAsync(cancellationToken) is not CSharpSyntaxNode root)
+            {
+                return $"Could not obtain a C# syntax tree for `{file.FilePath}` in `{project}`.";
+            }
+
+            var state = PreprocessorContext.IsDisabled(root, line.Start) ? "inactive" : "active";
+            var symbols = string.Join(", ", PreprocessorContext.GetActiveSymbols(root, line.Start, cancellationToken));
+            report.AppendLine($"- `{project}`: {state}. Active symbols: {(symbols.Length == 0 ? "(none)" : symbols)}");
+        }
+
+        return null;
+    }
+
+    private static void AppendDiagnostics(
+        StringBuilder report,
+        SemanticModel model,
+        string fullPath,
+        CancellationToken cancellationToken)
+    {
+        var diagnostics = model.GetDiagnostics(cancellationToken: cancellationToken)
+            .Where(d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning)
+            .ToArray();
+        if (diagnostics.Length == 0)
+        {
+            report.Append($"No compiler errors or warnings found for `{fullPath}`.");
+            return;
+        }
+
+        report.Append($"Diagnostics for `{fullPath}` ({diagnostics.Length}). Use get_code_fixes with diagnosticId, line, and column.");
+        foreach (var diagnostic in diagnostics)
+        {
+            var start = diagnostic.Location.GetLineSpan().StartLinePosition;
+            report.AppendLine();
+            report.Append($"[{diagnostic.Severity}] Line {start.Line + 1}, Col {start.Character + 1}: ({diagnostic.Id}) {diagnostic.GetMessage()}");
+        }
+    }
+
     private static string FormatDecompilerToolError(
         string? assemblyName,
         string? assemblyPath,
@@ -693,14 +776,12 @@ public sealed class CodeAnalysisTools
 
         public override void VisitCompilationUnit(CompilationUnitSyntax node)
         {
+            // The first assembly attribute can own the #endregion that closes the imports.
+            WriteUsings(node.Usings);
             foreach (var attributeList in node.AttributeLists)
             {
+                WriteRegions(attributeList.GetLeadingTrivia());
                 WriteLine(attributeList.ToString().Trim());
-            }
-
-            foreach (var usingDirective in node.Usings)
-            {
-                WriteLine(usingDirective.ToString().Trim());
             }
 
             if (node.AttributeLists.Count > 0 || node.Usings.Count > 0)
@@ -710,8 +791,10 @@ public sealed class CodeAnalysisTools
 
             foreach (var member in node.Members)
             {
-                Visit(member);
+                Visit(WriteLeadingRegions(member));
             }
+
+            WriteRegions(node.EndOfFileToken.LeadingTrivia);
         }
 
         public override void VisitNamespaceDeclaration(NamespaceDeclarationSyntax node)
@@ -719,11 +802,13 @@ public sealed class CodeAnalysisTools
             WriteLine($"namespace {node.Name}");
             WriteLine("{");
             _indentLevel++;
+            WriteUsings(node.Usings);
             foreach (var member in node.Members)
             {
-                Visit(member);
+                Visit(WriteLeadingRegions(member));
             }
 
+            WriteRegions(node.CloseBraceToken.LeadingTrivia);
             _indentLevel--;
             WriteLine("}");
             WriteLine();
@@ -733,9 +818,10 @@ public sealed class CodeAnalysisTools
         {
             WriteLine($"namespace {node.Name};");
             WriteLine();
+            WriteUsings(node.Usings);
             foreach (var member in node.Members)
             {
-                Visit(member);
+                Visit(WriteLeadingRegions(member));
             }
         }
 
@@ -744,7 +830,7 @@ public sealed class CodeAnalysisTools
             WriteLine(BuildTypeHeader(node.AttributeLists, node.Modifiers, "class", node.Identifier.Text, node.TypeParameterList, node.BaseList, node.ConstraintClauses));
             WriteLine("{");
             _indentLevel++;
-            WriteMemberSkeletons(node.Members);
+            WriteMemberSkeletons(node);
             _indentLevel--;
             WriteLine("}");
             WriteLine();
@@ -755,7 +841,7 @@ public sealed class CodeAnalysisTools
             WriteLine(BuildTypeHeader(node.AttributeLists, node.Modifiers, "interface", node.Identifier.Text, node.TypeParameterList, node.BaseList, node.ConstraintClauses));
             WriteLine("{");
             _indentLevel++;
-            WriteMemberSkeletons(node.Members);
+            WriteMemberSkeletons(node);
             _indentLevel--;
             WriteLine("}");
             WriteLine();
@@ -766,7 +852,7 @@ public sealed class CodeAnalysisTools
             WriteLine(BuildTypeHeader(node.AttributeLists, node.Modifiers, "struct", node.Identifier.Text, node.TypeParameterList, node.BaseList, node.ConstraintClauses));
             WriteLine("{");
             _indentLevel++;
-            WriteMemberSkeletons(node.Members);
+            WriteMemberSkeletons(node);
             _indentLevel--;
             WriteLine("}");
             WriteLine();
@@ -777,17 +863,26 @@ public sealed class CodeAnalysisTools
             WriteLine(BuildRecordHeader(node, GetRecordKindLabel(node)));
             WriteLine("{");
             _indentLevel++;
-            WriteMemberSkeletons(node.Members);
+            WriteMemberSkeletons(node);
             _indentLevel--;
             WriteLine("}");
             WriteLine();
         }
 
-        private void WriteMemberSkeletons(SyntaxList<MemberDeclarationSyntax> members)
+        private void WriteUsings(SyntaxList<UsingDirectiveSyntax> usings)
         {
-            foreach (var member in members)
+            foreach (var usingDirective in usings)
             {
-                switch (member)
+                WriteRegions(usingDirective.GetLeadingTrivia());
+                WriteLine(usingDirective.ToString().Trim());
+            }
+        }
+
+        private void WriteMemberSkeletons(TypeDeclarationSyntax type)
+        {
+            foreach (var member in type.Members)
+            {
+                switch (WriteLeadingRegions(member))
                 {
                     case FieldDeclarationSyntax field:
                         WriteLine(ToSingleLine(field));
@@ -815,7 +910,38 @@ public sealed class CodeAnalysisTools
                         break;
                 }
             }
+
+            // A region after the last member belongs to the closing brace.
+            WriteRegions(type.CloseBraceToken.LeadingTrivia);
         }
+
+        private MemberDeclarationSyntax WriteLeadingRegions(MemberDeclarationSyntax member)
+        {
+            // Single-line normalization would put the next signature inside the directive.
+            // See docs/field-feedback-2026-12/verification-175/skeletons.md.
+            var leading = member.GetLeadingTrivia();
+            if (!leading.Any(IsRegion))
+            {
+                return member;
+            }
+
+            WriteRegions(leading);
+            return member.WithLeadingTrivia(leading.Where(trivia => !IsRegion(trivia)));
+        }
+
+        private void WriteRegions(SyntaxTriviaList leading)
+        {
+            foreach (var trivia in leading)
+            {
+                if (IsRegion(trivia))
+                {
+                    WriteLine(trivia.ToFullString().Trim());
+                }
+            }
+        }
+
+        private static bool IsRegion(SyntaxTrivia trivia) =>
+            trivia.IsKind(SyntaxKind.RegionDirectiveTrivia) || trivia.IsKind(SyntaxKind.EndRegionDirectiveTrivia);
 
         private static string GetRecordKindLabel(RecordDeclarationSyntax node)
         {

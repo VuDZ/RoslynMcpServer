@@ -6,7 +6,7 @@ namespace RoslynMcpServer.Diagnostics;
 
 /// <summary>
 /// Logs compact MCP tool outcomes to the file sink (not a dump of the full tool response).
-/// Set <c>ROSLYN_MCP_LOG_TOOL_OUTPUT=full</c> to log entire responses at Information.
+/// Set <c>ROSLYN_MCP_LOG_TOOL_OUTPUT=full</c> to log entire responses at Information except for log reads.
 /// </summary>
 public static class ToolTelemetry
 {
@@ -69,6 +69,25 @@ public static class ToolTelemetry
         {
             call.Unsuccessful = true;
         }
+    }
+
+    // Even the first line or a single highlight can feed subsequent reads of the same log.
+    // Accept only metrics, including when full output logging is enabled (docs/field-feedback-2026-12/verification-175/logs.md).
+    internal static void LogTailOutcome(string toolName, int length, bool success, TimeSpan elapsed)
+    {
+        if (!success)
+        {
+            MarkUnsuccessful();
+        }
+
+        Log.Write(
+            success ? LogEventLevel.Information : LogEventLevel.Warning,
+            "MCP tool {ToolName} | status={Status} | chars={OutputLengthChars} tokens~={EstimatedTokens} elapsedMs={ElapsedMs:F2}",
+            toolName,
+            success ? "ok" : "failed",
+            length,
+            (length + 3) / 4,
+            elapsed.TotalMilliseconds);
     }
 
     internal static string TraceFailureAndReturn(string toolName, string result) =>

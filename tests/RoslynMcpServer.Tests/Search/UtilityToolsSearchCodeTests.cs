@@ -66,7 +66,7 @@ public sealed class UtilityToolsSearchCodeTests
             File.WriteAllText(Path.Combine(workspaceRoot, "src", "a.cs"), "// next version line");
 
             var result = await tool.SearchCode("next version", maxResults: 1, maxScanSeconds: 1);
-            Assert.Contains("Found 1 match(es)", result, StringComparison.Ordinal);
+            Assert.Contains("Found at least 1 match(es)", result, StringComparison.Ordinal);
         }
         finally
         {

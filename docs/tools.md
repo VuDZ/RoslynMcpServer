@@ -66,11 +66,12 @@ The character limit counts UTF-16 code units. LF, CRLF, and CR delimit lines. A 
 </details>
 
 <details>
-<summary><code>get_code_skeleton</code> — Reads signatures with method bodies stripped from a file or directory on disk (up to 20 files).</summary>
+<summary><code>get_code_skeleton</code> — Reads signatures with method bodies stripped from a file or directory on disk (20 files per page by default).</summary>
 
 **Parameters:**
 - `path: string` — absolute path to one `.cs` file or a folder to scan recursively.
 - `includeTests: bool = false` — include `Test` and `Tests` directories in recursive searches. Directory scans always skip `bin` and `obj`. Direct file reads need no opt-in.
+- `offset: int = 0`, `pageSize: int = 20` — directories only. Select 1–100 files per page in path order after filtering. Pass the next zero-based offset with the same options to continue.
 
 **Note:** Does not require `load_workspace`. In `lite`, enable the `files` group (or use `full`) to see this tool. For a file already in the loaded solution, `get_class_skeleton` may still be preferable (workspace-consistent view).
 **Important:** This tool is file/folder-only (`path`). Do **not** pass `assemblyName` / `typeName`; for external/NuGet assemblies use `decompile_type` / `get_decompiled_class_skeleton`.
@@ -93,6 +94,8 @@ The character limit counts UTF-16 code units. LF, CRLF, and CR delimit lines. A 
 
 **Parameters:**
 - `filePath: string`
+- `line: int? = null` — Optional 1-based line. Shows line activity and preprocessor symbols at the start of the line, including file-local directives. Diagnostics cover the entire file.
+- `project: string? = null` — Omit to see diagnostics for each project containing the file. Select one by exact name or project file path.
 
 Each compiler diagnostic includes severity, **line**, **column**, an ID such as `CS0246`, and a message. Use the ID and position with `get_code_fixes`.
 </details>
@@ -176,8 +179,9 @@ Each compiler diagnostic includes severity, **line**, **column**, an ID such as 
 - `preview: bool? = null` — when true, append the source line (truncated at 400 chars). Omit → `RoslynMcp.jsonc` `preview`, else `path:line:col` only
 - `overflowCursor: string?` — when set, return the next in-memory overflow chunk (does not start a new search)
 - `directOnly: bool = false` — when true (requires `filePath`), for a class virtual/abstract/override method keep only direct-receiver calls; default false returns the same points and may add one virtual-dispatch note. Cross-project source/metadata types match by full name.
+- `project: string? = null` — Select a project containing `filePath` by exact name or project file path. For a linked file, an unqualified position lookup checks the project contexts. If the position binds to different symbols, select one of the reported projects.
 
-**Behavior:** File without line covers class/struct/record/interface/enum/method/ctor/dtor/property/event/field (not operator/indexer/local function). Several matches → error listing FQN and identifier `line:column` (no silent first). Locations beyond `maxResults` are stored in-process behind a cursor (not silent drop; not a host `%Temp%` path). Unknown/expired cursor → human error. The server applies `directOnly` before grouping linked references by physical file and span within each group. Paging follows grouping. Roslyn can miss unbound calls, including extension methods on unresolved types. Check the caller with `get_diagnostics_for_file` and compare `search_code`.
+**Behavior:** File without line covers class/struct/record/interface/enum/method/ctor/dtor/property/event/field (not operator/indexer/local function). Several matches → error listing FQN and identifier `line:column` (no silent first). Locations beyond `maxResults` are stored in-process behind a cursor (not silent drop; not a host `%Temp%` path). Unknown/expired cursor → human error. The server applies `directOnly` before grouping linked references by physical file and span within each group. Paging follows grouping. Overloads on one type share a group. Separate source types with the same fully qualified name have distinct groups. A linked call can appear in both when it binds differently across projects. Roslyn can miss unbound calls, including extension methods on unresolved types. Use `search_code` to locate a possible call. Pass its file and `line` to `get_diagnostics_for_file` to check compiler errors and conditional compilation. A line inside an inactive `#if` branch can match text without contributing a semantic reference.
 </details>
 
 <details>
@@ -186,6 +190,7 @@ Each compiler diagnostic includes severity, **line**, **column**, an ID such as 
 **Parameters:**
 - `symbolName: string?` — class, interface, struct, enum, or member identifier (e.g. `IRunCommand`); optional with exact `filePath`+`line`+`column`; otherwise required. Solution-wide search is case-insensitive; file without line is ordinal case-sensitive.
 - `symbolKind: string?` — restrict solution-wide lookup to `type`, `method`, `property`, `field` or `event`. A shared declaration can list several projects.
+- `project: string? = null` — Select a project containing `filePath` by exact name or project file path. For a linked file, an unqualified position lookup checks the project contexts. If the position binds to different symbols, select one of the reported projects.
 - `filePath: string?` — optional; omit for solution-wide name search; without `line`, select the unique matching declaration in that file; required with `line` for positional go-to-definition
 - `line: int?` — optional 1-based line in `filePath` (usage or declaration)
 - `column: int?` — 1-based column. Omit with `line` only when `symbolName` matches exactly one identifier on that line.
@@ -208,11 +213,11 @@ Optional `preview: bool?` appends each definition's source line (up to 400 chara
 - `preview: bool? = null` — when true, append the source line (truncated at 400 chars). Omit → `RoslynMcp.jsonc` `preview`, else false
 - `overflowCursor: string?` — next in-memory overflow chunk; does not start a new search
 
-**Behavior:** Requires `load_workspace`. Name-based alias of `find_symbol_references` without `filePath`. Applies saved `.cs` from disk first. All matching declaration groups are returned (no primary pick). FQN miss lists candidates and does not fall back to simple name. Overloads share one FQN group. Excess locations use the same overflow store as `find_symbol_references`.
+**Behavior:** Requires `load_workspace`. Name-based alias of `find_symbol_references` without `filePath`. Applies saved `.cs` from disk first. All matching declaration groups are returned (no primary pick). FQN miss lists candidates and does not fall back to simple name. Overloads on one type share a group. Separate source types with the same fully qualified name have distinct groups. A linked call can appear in both when it binds differently across projects. Excess locations use the same overflow store as `find_symbol_references`.
 </details>
 
 <details>
-<summary><code>find_implementations</code> — Find classes implementing an interface or derived from a base type.</summary>
+<summary><code>find_implementations</code> — Find implementing types, derived interfaces and subclasses.</summary>
 
 **Parameters:**
 - `symbolName: string` — interface or base class name. A short name returns a section per matching base. Copy the qualified name from a section to select that base, for example `Demo.IProvider<T>` or `global::IProvider`
@@ -221,7 +226,7 @@ Optional `preview: bool?` appends each definition's source line (up to 400 chara
 - `preview: bool? = null` — when true, append the source line (truncated at 400 chars). Omit → `RoslynMcp.jsonc` `preview`, else `path:line:col` only
 - `overflowCursor: string?` — next in-memory overflow chunk; does not start a new search
 
-**Behavior:** Requires `load_workspace`. Applies saved `.cs` from disk first. For **interfaces**, uses Roslyn `FindImplementationsAsync`; for **classes/structs**, uses `FindDerivedClassesAsync`. A qualified name without type parameters selects the non-generic declaration when both forms exist. It also matches a single generic declaration by its older name without type parameters. A qualified-name miss lists candidates. Empty sections are kept. Each section lists its own related types with `path:line:col`, and the summary counts distinct types across all sections. Excess lines use the same overflow store. Do not use text search or `find_usages` for “who implements X?” / “what inherits from Y?”.
+**Behavior:** Requires `load_workspace`. Applies saved `.cs` from disk first. With `transitive: false`, an interface query includes both direct child interfaces and types that implement the interface directly. The default also follows indirect relationships. The same declaration compiled from a linked file appears once with its projects. Declarations with the same name in different files remain distinct. A qualified name without type parameters selects the non-generic declaration when both forms exist. It also matches a single generic declaration by its older name without type parameters. A qualified-name miss lists candidates. Empty sections are kept. Each section lists its own related types with `path:line:col`, and the summary counts distinct types across all sections. Excess lines use the same overflow store. Do not use text search or `find_usages` for “who implements X?” / “what inherits from Y?”.
 
 **Model guidance:** after `load_workspace`, use this instead of grep or analyzing usages when you need the OOP hierarchy.
 </details>
@@ -572,13 +577,24 @@ Checkout discovery and status share a 180s deadline, with up to 3s for cleanup. 
 - `useRegex: bool = false` — .NET regex for the managed walk; ripgrep (Rust) syntax when `useRipgrep` is true.
 - `caseSensitive: bool = false` — default case-insensitive; for leftover branding checks set `true`.
 - `maxResults: int? = null` — omit → 50, else `ROSLYN_MCP_MAX_RESULTS`, else `RoslynMcp.jsonc` `max-results`; an explicit argument wins
+- `countOnly: bool = false` — count matching lines across the selected scope without listing them. A line with multiple matches counts once. Both engines ignore the listing cap in this mode. Time limits and coverage warnings still apply.
 - `maxScanSeconds: int = 20`
 - `useRipgrep: bool = false` — when true, runs `rg` only (no managed-walk fallback). Missing `rg` is an error only with this flag.
 - `ripgrepPath: string? = null` — full path to `rg`/`rg.exe`; used only with `useRipgrep=true` (else ignored). Omit to use `RoslynMcp.jsonc` `ripgrep-path` or PATH.
+- `excludeDirectories: string? = null` adds comma-separated directory names for this managed search, for example `"artifacts,vendor"`. Empty entries, paths, `.`, `..` and wildcard patterns are invalid.
+- `respectGitIgnore: bool = false` asks Git to filter the managed search. Both options are incompatible with `useRipgrep: true`. Ripgrep uses its own ignore and hidden-file rules.
 
-Without `directoryPath`, search covers the solution directory, external project directories and linked sources beyond those roots. An explicit directory restricts the scan to that tree. The upper bound for `maxResults` is 500.
+Without `directoryPath`, search covers the solution directory, external project directories and linked sources beyond those roots. An explicit directory restricts the scan to that tree. With no workspace or explicit directory, the process working directory is the root.
 
-Check the managed scan count and partial-result warnings. A read failure preserves earlier matches. A search that scanned zero files cannot establish that the text is absent.
+The managed walk skips child directories named `bin`, `obj`, `.git`, `.vs` or any extra name in `excludeDirectories`. Comparison is case-insensitive and uses the whole name. A search root itself is entered even when its name matches. Linked sources are checked against every ancestor directory and searched individually, without their neighbors.
+
+With `respectGitIgnore: true`, the server runs `git ls-files -z --cached --others --exclude-standard` in batches by worktree. It searches tracked files and untracked files allowed by Git. Git applies ancestor and nested `.gitignore` files, negations, repository excludes and global excludes, including for an explicit root. Tracked files remain eligible even inside an ignored directory. Extension and directory-name filters still apply. The walk skips subtrees without eligible files.
+
+On Windows, Git can miss case variants of non-ASCII names. When a requested worktree-relative path contains such a name, Git lists paths from the nearest ancestor with an ASCII path. This can include the entire worktree. The server compares the returned paths against the original roots and exact linked file paths before opening files for search.
+
+Git checks each linked source in its own worktree. A parent repository's listing does not expand submodules, nested repositories or directory symlinks. Supply a nested worktree as the root to search it directly. A listed file symlink is read through its path. Git must be on PATH and every input must belong to a worktree. If Git cannot supply the listing, the search reports an error. Git preparation counts toward `maxScanSeconds`.
+
+The managed walk reads files concurrently. Lines from one file retain their order, but results from different files can interleave. A listing stops at `maxResults` (up to 500). A count at that limit is a lower bound. On timeouts or I/O errors, use the scan ID with `tail_tool_log` to locate the run. Traversal and read times sum active work across workers and can exceed elapsed time. If more than three operations fail, a breakdown by exception and error code supplements the examples. Check the scan count and partial-result warnings. A read failure preserves earlier matches. A search that scanned zero files cannot establish that the text is absent.
 
 **Agent note:** if your client exposes a built-in **`grep`** tool, prefer that for ad-hoc text search (never shell-driven grep). Use this MCP tool when you need search inside the workspace from the Roslyn MCP process. Do not assume ripgrep is installed.
 </details>
@@ -664,6 +680,15 @@ Check the managed scan count and partial-result warnings. A read failure preserv
 
 **Parameters:**
 - `workspacePath: string? = null`
+- `project: string? = null` — exact project name (case-insensitive) or path to a project file. If a name is ambiguous, select a path from the candidates.
+- `includeDocuments: bool = false` — include the project's loaded source document paths.
+- `includeMetadataReferences: bool = false` — include loaded metadata references.
+- `includeCompilationHealth: bool = false` — Requires `project`. Inspect the current Roslyn compilation for errors, warnings, missing predefined types and reference problems. This check can take longer than listing the graph. It does not run a build.
+- `offset: int = 0`, `pageSize: int = 100` — zero-based offset and number of rows per page (1–500). Use the next offset with the same options.
+
+Without a project filter, returns the full project-to-project graph. Select a project for its direct dependencies and direct dependents with project paths. Optional document and metadata lists require that selection. Paging covers the combined rows in order. Only the loaded workspace is visible.
+
+For a missing semantic reference, check the calling project with `{"project":"Client","includeCompilationHealth":true}`. The summary includes compiler errors and warnings across the project, even without source locations. Up to 12 diagnostic groups include an example each. Totals cover all groups. The summary is independent of page size. A missing `System.Boolean` or `CS0518` merits checking framework references and restore results. This check excludes analyzer diagnostics.
 </details>
 
 ### Server lifecycle

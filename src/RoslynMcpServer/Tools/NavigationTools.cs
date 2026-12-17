@@ -32,11 +32,11 @@ public sealed class NavigationTools
     public async Task<string> FindSymbolReferences(
         [Description("Simple name or exact FQN (no global:: or ()). Optional with filePath+line+column. Case-insensitive across the solution, case-sensitive in a file.")]
         string? symbolName = null,
-        [Description("Optional .cs. Omit for solution-wide search. Required with line. Without line: unique declaration (error if several).")]
+        [Description("C# file for a position or unique declaration. Omit for solution-wide search.")]
         string? filePath = null,
-        [Description("Optional 1-based line. Requires filePath and either column or symbolName.")]
+        [Description("1-based. Requires filePath and column or symbolName.")]
         int? line = null,
-        [Description("1-based column. With line, omit only if symbolName matches exactly one identifier on that line.")]
+        [Description("1-based. Omit only if symbolName matches exactly one identifier on the line.")]
         int? column = null,
         [Description("Listing cap 1–500. Default 50 / ROSLYN_MCP_MAX_RESULTS / RoslynMcp.jsonc max-results; explicit wins.")]
         int? maxResults = null,
@@ -46,6 +46,8 @@ public sealed class NavigationTools
         string? overflowCursor = null,
         [Description("Requires filePath. Keep direct receivers of class virtual/override/abstract methods. Cross-project types match by FQN.")]
         bool directOnly = false,
+        [Description("With filePath: exact project name or project file path.")]
+        string? project = null,
         CancellationToken cancellationToken = default)
     {
         const string toolName = nameof(FindSymbolReferences);
@@ -61,7 +63,7 @@ public sealed class NavigationTools
                     success: chunk.Ok);
             }
 
-            if (ValidateNameOrPosition(symbolName, filePath, line, column) is { } selectionError)
+            if (ValidateNameOrPosition(symbolName, filePath, line, column, project) is { } selectionError)
             {
                 return ToolTelemetry.TraceFailureAndReturn(toolName, selectionError);
             }
@@ -108,63 +110,24 @@ public sealed class NavigationTools
                     $"Could not resolve Roslyn document for file: `{fullPath}`.");
             }
 
-            var publishedDocument = document;
             var solution = await _solutionManager.GetSanitizedPublishedSolutionAsync(cancellationToken).ConfigureAwait(false)
-                ?? publishedDocument.Project.Solution;
-            document = solution.GetDocument(publishedDocument.Id) ?? publishedDocument;
-            var semanticModel = await document.GetSemanticModelAsync(cancellationToken);
-            var syntaxRoot = await document.GetSyntaxRootAsync(cancellationToken);
-            if (semanticModel is null || syntaxRoot is null)
+                ?? document.Project.Solution;
+            var (selection, error) = await FileSymbolSelection.ResolveAsync(
+                solution.GetDocument(document.Id) ?? document,
+                _solutionManager.GetLoadedWorkspacePath(),
+                project,
+                trimmedName,
+                line,
+                column,
+                cancellationToken).ConfigureAwait(false);
+            if (selection is null)
             {
-                return ToolTelemetry.TraceFailureAndReturn(
-                    toolName,
-                    $"Could not build semantic model for file: `{fullPath}`.");
+                return ToolTelemetry.TraceFailureAndReturn(toolName, error!);
             }
 
-            int? positionAbsolute = null;
-            if (line is int lineNumber)
+            if (trimmedName.Length == 0)
             {
-                var (positionSymbol, position, positionError) = await SourcePositionHelper
-                    .ResolveSymbolInDocumentAsync(document, trimmedName, lineNumber, column, cancellationToken)
-                    .ConfigureAwait(false);
-                if (positionError is not null)
-                {
-                    return ToolTelemetry.TraceFailureAndReturn(toolName, positionError);
-                }
-
-                if (positionSymbol is null || position is null)
-                {
-                    return ToolTelemetry.TraceFailureAndReturn(
-                        toolName,
-                        $"Unable to resolve symbol `{trimmedName}` at line {lineNumber} in `{fullPath}`.");
-                }
-
-                positionAbsolute = position.AbsolutePosition;
-                if (trimmedName.Length == 0)
-                {
-                    trimmedName = positionSymbol.Name;
-                }
-            }
-            else
-            {
-                var fileMatches = FileDeclarationCollector.Collect(
-                    syntaxRoot,
-                    semanticModel,
-                    trimmedName,
-                    cancellationToken);
-                if (fileMatches.Count == 0)
-                {
-                    return ToolTelemetry.TraceFailureAndReturn(
-                        toolName,
-                        FileDeclarationCollector.FormatNotFound(trimmedName, fullPath));
-                }
-
-                if (fileMatches.Count > 1)
-                {
-                    return ToolTelemetry.TraceFailureAndReturn(
-                        toolName,
-                        FileDeclarationCollector.FormatAmbiguity(trimmedName, fullPath, fileMatches));
-                }
+                trimmedName = selection.Symbol.Name;
             }
 
             ISymbol? requestedSymbol = null;
@@ -172,11 +135,11 @@ public sealed class NavigationTools
                 async sol =>
                 {
                     ISymbol mappedSymbol;
-                    if (positionAbsolute is int absolutePosition)
+                    if (selection.AbsolutePosition is int absolutePosition)
                     {
                         mappedSymbol = await RemapSymbolAtPositionAsync(
                             sol,
-                            publishedDocument.Id,
+                            selection.Document.Id,
                             absolutePosition,
                             trimmedName,
                             cancellationToken).ConfigureAwait(false);
@@ -185,7 +148,7 @@ public sealed class NavigationTools
                     {
                         mappedSymbol = await RemapDeclaredSymbolAsync(
                             sol,
-                            publishedDocument.Id,
+                            selection.Document.Id,
                             trimmedName,
                             (root, model, ct) =>
                             {
@@ -210,7 +173,7 @@ public sealed class NavigationTools
             {
                 return ToolTelemetry.TraceAndReturn(
                     toolName,
-                    $"No usages found for `{trimmedName}`.{Environment.NewLine}{ReferenceCoverageNote}");
+                    $"No usages found for `{trimmedName}`.{selection.ProjectNote}{Environment.NewLine}{ReferenceCoverageNote}");
             }
 
             if (requestedSymbol is null)
@@ -238,7 +201,7 @@ public sealed class NavigationTools
             }
 
             var sb = new StringBuilder();
-            sb.AppendLine($"Found {sites.Count} usages for '{trimmedName}':");
+            sb.AppendLine($"Found {sites.Count} usages for '{trimmedName}':{selection.ProjectNote}");
             if (filter.Note is not null)
             {
                 sb.AppendLine();
@@ -274,11 +237,11 @@ public sealed class NavigationTools
     public async Task<string> FindSymbolDefinition(
         [Description("Name. Optional with filePath+line+column. Case-insensitive across the solution, case-sensitive in a file.")]
         string? symbolName = null,
-        [Description("Optional .cs. Omit for solution-wide. Required with line. Without line: unique declaration.")]
+        [Description("C# file for a position or unique declaration. Omit for solution-wide search.")]
         string? filePath = null,
-        [Description("Optional 1-based line. Requires filePath and either column or symbolName.")]
+        [Description("1-based. Requires filePath and column or symbolName.")]
         int? line = null,
-        [Description("1-based column. With line, omit only if symbolName matches exactly one identifier on that line.")]
+        [Description("1-based. Omit only if symbolName matches exactly one identifier on the line.")]
         int? column = null,
         [Description("Cap 1–500. Default 50 / ROSLYN_MCP_MAX_RESULTS / RoslynMcp.jsonc max-results; explicit wins.")]
         int? maxResults = null,
@@ -287,6 +250,8 @@ public sealed class NavigationTools
         [Description("Next in-memory overflow chunk; no new search.")]
         string? overflowCursor = null,
         [Description("Solution-wide only: type, method, property, field or event.")] string? symbolKind = null,
+        [Description("With filePath: exact project name or project file path.")]
+        string? project = null,
         CancellationToken cancellationToken = default)
     {
         const string toolName = nameof(FindSymbolDefinition);
@@ -302,7 +267,7 @@ public sealed class NavigationTools
                     success: chunk.Ok);
             }
 
-            if (ValidateNameOrPosition(symbolName, filePath, line, column) is { } selectionError)
+            if (ValidateNameOrPosition(symbolName, filePath, line, column, project) is { } selectionError)
             {
                 return ToolTelemetry.TraceFailureAndReturn(toolName, selectionError);
             }
@@ -347,6 +312,7 @@ public sealed class NavigationTools
             }
 
             List<ISymbol> symbols;
+            var projectNote = string.Empty;
             if (hasFilePath)
             {
                 var fullPath = _solutionManager.ResolvePathAgainstWorkspace(filePath!);
@@ -358,33 +324,29 @@ public sealed class NavigationTools
                         $"Could not resolve Roslyn document for file: `{fullPath}`.");
                 }
 
-                var publishedDocument = document;
-                document = solution.GetDocument(publishedDocument.Id) ?? publishedDocument;
-
-                if (line is int lineNumber)
+                var (selection, error) = await FileSymbolSelection.ResolveAsync(
+                    solution.GetDocument(document.Id) ?? document,
+                    _solutionManager.GetLoadedWorkspacePath(),
+                    project,
+                    trimmedName,
+                    line,
+                    column,
+                    cancellationToken).ConfigureAwait(false);
+                if (selection is null)
                 {
-                    var (positionSymbol, position, positionError) = await SourcePositionHelper
-                        .ResolveSymbolInDocumentAsync(document, trimmedName, lineNumber, column, cancellationToken)
-                        .ConfigureAwait(false);
-                    if (positionError is not null)
-                    {
-                        return ToolTelemetry.TraceFailureAndReturn(nameof(FindSymbolDefinition), positionError);
-                    }
+                    return ToolTelemetry.TraceFailureAndReturn(toolName, error!);
+                }
 
-                    if (positionSymbol is null || position is null)
-                    {
-                        return ToolTelemetry.TraceFailureAndReturn(
-                            nameof(FindSymbolDefinition),
-                            $"Unable to resolve symbol `{trimmedName}` at line {lineNumber} in `{fullPath}`.");
-                    }
-
+                projectNote = selection.ProjectNote;
+                if (selection.AbsolutePosition is int absolutePosition)
+                {
                     var (definitionSymbol, _) = await WorkspaceAnalyzerSanitizer.WithSanitizedRetryAsync(
                         async sol =>
                         {
                             var mapped = await RemapSymbolAtPositionAsync(
                                 sol,
-                                publishedDocument.Id,
-                                position.AbsolutePosition,
+                                selection.Document.Id,
+                                absolutePosition,
                                 trimmedName,
                                 cancellationToken).ConfigureAwait(false);
                             var sourceDef = await SymbolFinder.FindSourceDefinitionAsync(mapped, sol, cancellationToken)
@@ -403,35 +365,7 @@ public sealed class NavigationTools
                 }
                 else
                 {
-                    var semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-                    var syntaxRoot = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-                    if (semanticModel is null || syntaxRoot is null)
-                    {
-                        return ToolTelemetry.TraceFailureAndReturn(
-                            nameof(FindSymbolDefinition),
-                            $"Could not build semantic model for file: `{fullPath}`.");
-                    }
-
-                    var fileMatches = FileDeclarationCollector.Collect(
-                        syntaxRoot,
-                        semanticModel,
-                        trimmedName,
-                        cancellationToken);
-                    if (fileMatches.Count == 0)
-                    {
-                        return ToolTelemetry.TraceFailureAndReturn(
-                            nameof(FindSymbolDefinition),
-                            FileDeclarationCollector.FormatNotFound(trimmedName, fullPath));
-                    }
-
-                    if (fileMatches.Count > 1)
-                    {
-                        return ToolTelemetry.TraceFailureAndReturn(
-                            nameof(FindSymbolDefinition),
-                            FileDeclarationCollector.FormatAmbiguity(trimmedName, fullPath, fileMatches));
-                    }
-
-                    symbols = [fileMatches[0].Symbol];
+                    symbols = [selection.Symbol];
                 }
             }
             else
@@ -486,7 +420,7 @@ public sealed class NavigationTools
 
             var sb = new StringBuilder();
             var entryLabel = locationLines.Count == 1 ? "entry" : "entries";
-            sb.AppendLine($"Found {locationLines.Count} declaration {entryLabel} matching `{trimmedName}` ({symbols.Count} Roslyn symbol(s)).");
+            sb.AppendLine($"Found {locationLines.Count} declaration {entryLabel} matching `{trimmedName}` ({symbols.Count} Roslyn symbol(s)).{projectNote}");
             if (!hasFilePath && requestedKind is null && symbols.Any(symbol => symbol.Kind != symbols[0].Kind))
             {
                 sb.AppendLine("Use `symbolKind` to narrow the results to type, method, property, field or event.");
@@ -567,9 +501,9 @@ public sealed class NavigationTools
 
     [McpServerTool(Name = "find_implementations", Title = "Find interface implementations or derived types")]
     [Description(
-        "Finds interface implementations or derived types. Requires load_workspace. "
-        + "Short name: section per base. Use a section's qualified name to select its base. "
-        + "Optional maxResults/preview/overflowCursor. Not find_usages or text search.")]
+        "Find implementations, derived interfaces and subclasses after load_workspace. "
+        + "Short name: section per base. Narrow by qualified name. Linked types list their projects. "
+        + "Optional maxResults/preview/overflowCursor.")]
     public async Task<string> FindImplementations(
         [Description("Simple name or exact qualified declaration name, e.g. Demo.IProvider<T>.")]
         string symbolName,
@@ -665,134 +599,39 @@ public sealed class NavigationTools
                 .Select(type => GetRequiredDeclaringLocation(type, solution, trimmedName))
                 .ToList();
 
-            var (sectionResults, _) = await WorkspaceAnalyzerSanitizer.WithSanitizedRetryAsync(
-                    async sol =>
-                    {
-                        var results = new List<(
-                            INamedTypeSymbol MappedType,
-                            string SearchMode,
-                            List<INamedTypeSymbol> Related)>();
-
-                        foreach (var baseDecl in baseDeclLocations)
-                        {
-                            var mappedType = await RemapDeclaredSymbolAtSpanAsync<INamedTypeSymbol>(
-                                sol,
-                                baseDecl.DocumentId,
-                                baseDecl.Span,
-                                trimmedName,
-                                cancellationToken).ConfigureAwait(false);
-
-                            IEnumerable<INamedTypeSymbol> related;
-                            string searchMode;
-                            switch (mappedType.TypeKind)
-                            {
-                                case TypeKind.Interface:
-                                    related = await SymbolFinder.FindImplementationsAsync(
-                                        mappedType, sol, transitive, projects: null, cancellationToken)
-                                        .ConfigureAwait(false);
-                                    searchMode = ImplementationListingFormatter.GetSearchMode(
-                                        TypeKind.Interface, transitive);
-                                    break;
-                                case TypeKind.Class:
-                                case TypeKind.Struct:
-                                    related = await SymbolFinder.FindDerivedClassesAsync(
-                                        mappedType, sol, transitive, projects: null, cancellationToken)
-                                        .ConfigureAwait(false);
-                                    searchMode = ImplementationListingFormatter.GetSearchMode(
-                                        mappedType.TypeKind, transitive);
-                                    break;
-                                default:
-                                    related = [];
-                                    searchMode = ImplementationListingFormatter.GetSearchMode(
-                                        mappedType.TypeKind, transitive);
-                                    break;
-                            }
-
-                            var ordered = related
-                                .Distinct(SymbolEqualityComparer.Default)
-                                .Cast<INamedTypeSymbol>()
-                                .OrderBy(
-                                    t => t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                                    StringComparer.Ordinal)
-                                .ToList();
-
-                            results.Add((mappedType, searchMode, ordered));
-                        }
-
-                        return results;
-                    },
-                    () => _solutionManager.GetSanitizedPublishedSolution(),
-                    solution,
-                    cancellationToken)
-                .ConfigureAwait(false);
-
-            var textByDocument = resolvedPreview ? new Dictionary<DocumentId, SourceText>() : null;
-            var sections = new List<ImplementationListingFormatter.BaseSection>(sectionResults.Count);
-            foreach (var (mappedType, searchMode, related) in sectionResults)
-            {
-                var relatedLines = new List<ImplementationListingFormatter.RelatedTypeLine>(related.Count);
-                foreach (var type in related)
+            var ((searchSolution, results), _) = await WorkspaceAnalyzerSanitizer.WithSanitizedRetryAsync(
+                async sol =>
                 {
-                    string? previewLine = null;
-                    if (resolvedPreview && textByDocument is not null)
+                    // Search every compilation before grouping linked types. Each project can add its own descendants.
+                    var matches = new List<(INamedTypeSymbol Base, IEnumerable<INamedTypeSymbol> Related)>();
+                    foreach (var baseDecl in baseDeclLocations)
                     {
-                        var location = type.Locations.FirstOrDefault(
-                            l => l.IsInSource && l.SourceTree?.FilePath is not null);
-                        if (location is not null)
-                        {
-                            previewLine = await GetSourceLineAtAsync(
-                                    solution,
-                                    location,
-                                    textByDocument,
-                                    cancellationToken)
-                                .ConfigureAwait(false);
-                            if (string.IsNullOrEmpty(previewLine))
-                            {
-                                previewLine = "(source line unavailable)";
-                            }
-                        }
+                        var mappedType = await RemapDeclaredSymbolAtSpanAsync<INamedTypeSymbol>(
+                            sol,
+                            baseDecl.DocumentId,
+                            baseDecl.Span,
+                            trimmedName,
+                            cancellationToken).ConfigureAwait(false);
+                        var related = await FindRelatedTypesAsync(mappedType, sol, transitive, cancellationToken)
+                            .ConfigureAwait(false);
+                        matches.Add((mappedType, related));
                     }
 
-                    relatedLines.Add(ImplementationListingFormatter.ToRelatedTypeLine(type, previewLine));
-                }
+                    return (sol, matches);
+                },
+                () => _solutionManager.GetSanitizedPublishedSolution(),
+                solution,
+                cancellationToken).ConfigureAwait(false);
 
-                sections.Add(
-                    new ImplementationListingFormatter.BaseSection(
-                        SymbolDeclarationResolver.GetImplementationBaseFqn(mappedType),
-                        ImplementationListingFormatter.GetTypeKindLabel(mappedType),
-                        searchMode,
-                        mappedType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
-                        mappedType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                        relatedLines));
-            }
-
-            var sb = new StringBuilder();
-            if (sections.Count == 1)
-            {
-                var section = sections[0];
-                ImplementationListingFormatter.AppendSingleTypeHeader(sb, trimmedName, section);
-
-                if (section.RelatedTypes.Count == 0)
-                {
-                    sb.AppendLine($"No {section.SearchMode} were found in the solution.");
-                    return ToolTelemetry.TraceAndReturn(toolName, sb.ToString().TrimEnd());
-                }
-
-                sb.AppendLine($"Found **{section.RelatedTypes.Count}** type(s):");
-                sb.AppendLine();
-                var lines = ImplementationListingFormatter.BuildNumberedRelatedLines(section.RelatedTypes);
-                NavigationListingHelper.AppendCappedLines(sb, lines, resolvedMax, "type(s)");
-                return ToolTelemetry.TraceAndReturn(toolName, sb.ToString().TrimEnd());
-            }
-
-            var totalRelated = sectionResults
-                .SelectMany(section => section.Related)
-                .Distinct(SymbolEqualityComparer.Default)
-                .Count();
-            ImplementationListingFormatter.AppendMultiTypeHeader(sb, trimmedName, sections.Count, totalRelated);
-            var multiLines = ImplementationListingFormatter.BuildMultiSectionLines(sections);
-            NavigationListingHelper.AppendCappedLines(sb, multiLines, resolvedMax, "line(s)");
-            return ToolTelemetry.TraceAndReturn(toolName, sb.ToString().TrimEnd());
+            var listing = await ImplementationListingFormatter.FormatAsync(
+                searchSolution,
+                trimmedName,
+                results,
+                transitive,
+                resolvedMax,
+                resolvedPreview,
+                cancellationToken).ConfigureAwait(false);
+            return ToolTelemetry.TraceAndReturn(toolName, listing);
         }
         catch (OperationCanceledException)
         {
@@ -809,8 +648,41 @@ public sealed class NavigationTools
         }
     }
 
-    private static string? ValidateNameOrPosition(string? symbolName, string? filePath, int? line, int? column)
+    internal static async Task<IEnumerable<INamedTypeSymbol>> FindRelatedTypesAsync(
+        INamedTypeSymbol type,
+        Solution solution,
+        bool transitive,
+        CancellationToken cancellationToken)
     {
+        if (type.TypeKind != TypeKind.Interface)
+        {
+            return await SymbolFinder.FindDerivedClassesAsync(type, solution, transitive, projects: null, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        // Roslyn reports implementing classes and structs separately from interface inheritance.
+        var implementations = await SymbolFinder.FindImplementationsAsync(
+            type,
+            solution,
+            transitive,
+            projects: null,
+            cancellationToken).ConfigureAwait(false);
+        var interfaces = await SymbolFinder.FindDerivedInterfacesAsync(
+            type,
+            solution,
+            transitive,
+            projects: null,
+            cancellationToken).ConfigureAwait(false);
+        return interfaces.Concat(implementations);
+    }
+
+    private static string? ValidateNameOrPosition(string? symbolName, string? filePath, int? line, int? column, string? project)
+    {
+        if (project is not null && string.IsNullOrWhiteSpace(filePath))
+        {
+            return "Error: `project` requires `filePath`. Pass the .cs file to search in this project.";
+        }
+
         if (!string.IsNullOrWhiteSpace(symbolName))
         {
             return null;
@@ -867,18 +739,18 @@ public sealed class NavigationTools
         }
 
         // Capture declaring locations on the resolve snapshot; remap before SymbolFinder on any retry snapshot.
-        var groups = SymbolDeclarationResolver.GroupByFqn(symbols);
+        var groups = ReferenceDeclarationGroup.Create(solution, symbols, cancellationToken);
         var groupDeclLocations = groups
-            .Select(g => (
-                Fqn: g.Key,
-                Symbols: g.ToList(),
-                DeclaringLocations: g.Select(s => GetRequiredDeclaringLocation(s, solution, trimmedName)).ToList()))
+            .Select(group => (
+                group.Label,
+                group.Symbols,
+                DeclaringLocations: group.Symbols.Select(s => GetRequiredDeclaringLocation(s, solution, trimmedName)).ToList()))
             .ToList();
 
         var (groupResults, _) = await WorkspaceAnalyzerSanitizer.WithSanitizedRetryAsync(
                 async sol =>
                 {
-                    var results = new List<(string Fqn, IReadOnlyList<ISymbol> Symbols, List<ReferenceSite> Locations)>();
+                    var results = new List<(string Label, IReadOnlyList<ISymbol> Symbols, List<ReferenceSite> Locations)>();
                     foreach (var group in groupDeclLocations)
                     {
                         var locations = new List<ReferenceLocation>();
@@ -895,7 +767,7 @@ public sealed class NavigationTools
                             locations.AddRange(GetBoundSourceReferences(references));
                         }
 
-                        results.Add((group.Fqn, group.Symbols, ReferenceSite.Collect(locations)));
+                        results.Add((group.Label, group.Symbols, ReferenceSite.Collect(locations)));
                     }
 
                     return results;
@@ -912,7 +784,7 @@ public sealed class NavigationTools
         sb.AppendLine($"Found **{groupResults.Count}** declaration group(s), **{totalLocations}** location(s).");
         sb.AppendLine();
 
-        foreach (var (fqn, groupSymbols, locations) in groupResults)
+        foreach (var (label, groupSymbols, locations) in groupResults)
         {
             var kindLabel = groupSymbols[0] switch
             {
@@ -926,7 +798,7 @@ public sealed class NavigationTools
 
             var overloadCount = CountMethodOverloads(groupSymbols);
             sb.AppendLine(
-                $"- `{fqn}` ({kindLabel}"
+                $"- {label} ({kindLabel}"
                 + (overloadCount > 1 ? $", {overloadCount} overloads" : string.Empty)
                 + $", {locations.Count} location(s))");
         }
@@ -948,12 +820,13 @@ public sealed class NavigationTools
         var textByDocument = preview ? new Dictionary<DocumentId, SourceText>() : null;
         var lines = new List<string>(totalLocations);
 
-        foreach (var (fqn, _, locations) in groupResults)
+        foreach (var (label, _, locations) in groupResults)
         {
             foreach (var site in locations)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var location = await FormatReferenceSiteAsync(site, textByDocument, cancellationToken).ConfigureAwait(false);
-                lines.Add($"- `{fqn}` {location}");
+                lines.Add($"- {label} {location}");
             }
         }
 
