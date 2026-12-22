@@ -174,6 +174,7 @@ public sealed class McpToolCatalogTests(ITestOutputHelper output)
             "get_diagnostics_for_file",
             "find_symbol_definition",
             "find_usages",
+            "search_code",
             "run_dotnet_build",
             "estimate_affected_tests",
             "run_dotnet_test",
@@ -183,7 +184,7 @@ public sealed class McpToolCatalogTests(ITestOutputHelper output)
         };
 
         Assert.Equal(expected.OrderBy(n => n, StringComparer.Ordinal), surface.RegisteredTools.Select(t => t.Name).OrderBy(n => n, StringComparer.Ordinal));
-        Assert.Equal(16, surface.RegisteredToolCount);
+        Assert.Equal(17, surface.RegisteredToolCount);
         Assert.All(surface.RegisteredTools, d => Assert.True(d.InLiteCore));
         Assert.Equal(
             McpToolCatalog.All.Where(d => d.InLiteCore).Select(d => d.Name).OrderBy(n => n, StringComparer.Ordinal),
@@ -193,7 +194,7 @@ public sealed class McpToolCatalogTests(ITestOutputHelper output)
         Assert.DoesNotContain(surface.RegisteredTools, d => d.Name == "get_call_graph");
         Assert.DoesNotContain(surface.RegisteredTools, d => d.Name == "get_code_skeleton");
         Assert.DoesNotContain(surface.RegisteredTools, d => d.Name == "decompile_type");
-        Assert.DoesNotContain(surface.RegisteredTools, d => d.Name == "search_code");
+        Assert.Contains(surface.RegisteredTools, d => d.Name == "search_code");
         Assert.Contains(surface.RegisteredTools, d => d.Name == "find_symbol_definition");
         Assert.Contains(surface.RegisteredTools, d => d.Name == "find_usages");
         Assert.Contains(surface.RegisteredTools, d => d.Name == "enable_tool_group");
@@ -214,7 +215,7 @@ public sealed class McpToolCatalogTests(ITestOutputHelper output)
         Assert.Contains(surface.RegisteredTools, d => d.Name == "find_implementations");
         Assert.Contains(surface.RegisteredTools, d => d.Name == "get_call_graph");
         Assert.DoesNotContain(surface.RegisteredTools, d => d.Name == "get_code_skeleton");
-        Assert.Equal(19, surface.RegisteredToolCount);
+        Assert.Equal(20, surface.RegisteredToolCount);
     }
 
     [Fact]
@@ -230,6 +231,9 @@ public sealed class McpToolCatalogTests(ITestOutputHelper output)
             .Select(d => d.Name)
             .ToHashSet(StringComparer.Ordinal);
 
+        Assert.Equal(7, filesNames.Count);
+        Assert.DoesNotContain("search_code", filesNames);
+        Assert.Contains(surface.RegisteredTools, d => d.Name == "search_code");
         Assert.Contains("get_code_skeleton", filesNames);
         Assert.Contains(surface.RegisteredTools, d => d.Name == "get_code_skeleton");
         Assert.All(filesNames, name => Assert.Contains(surface.RegisteredTools, d => d.Name == name));
@@ -278,7 +282,7 @@ public sealed class McpToolCatalogTests(ITestOutputHelper output)
         Assert.Contains(surface.RegisteredTools, d => d.Name == "decompile_type");
         Assert.Contains(surface.RegisteredTools, d => d.Name == "list_nuget_packages");
         Assert.Contains(surface.RegisteredTools, d => d.Name == "add_package_reference");
-        Assert.DoesNotContain(surface.RegisteredTools, d => d.Name == "search_code");
+        Assert.Contains(surface.RegisteredTools, d => d.Name == "search_code");
         Assert.DoesNotContain(surface.RegisteredTools, d => d.Name == "run_dotnet_run");
         Assert.True(surface.RegisteredToolCount > McpToolCatalog.All.Count(d => d.InLiteCore));
     }
@@ -398,7 +402,7 @@ public sealed class McpToolCatalogTests(ITestOutputHelper output)
         Assert.Contains("decompile_type", registered);
         Assert.Contains("explore_assembly", registered);
         Assert.Contains("get_mcp_server_info", registered);
-        Assert.DoesNotContain("search_code", registered);
+        Assert.Contains("search_code", registered);
     }
 
     [Fact]
@@ -524,22 +528,21 @@ public sealed class McpToolCatalogTests(ITestOutputHelper output)
         output.WriteLine($"lite+runtime={liteRuntime.Count}/{liteRuntime.Utf8Bytes}");
         output.WriteLine($"lite+operations={liteOperations.Count}/{liteOperations.Utf8Bytes}");
 
-        // Includes positional navigation, managed search filters and directory depth guidance.
-        AssertRecorded("full", 55, 47803, full);
-        AssertRecorded("lite", 16, 21073, lite);
-        AssertRecorded("lite+files", 24, 26438, liteFiles);
-        AssertRecorded("lite+editing", 24, 26343, liteEditing);
-        AssertRecorded("lite+decompile", 20, 23835, liteDecompile);
-        AssertRecorded("lite+nuget", 22, 24452, liteNuget);
-        AssertRecorded("lite+project", 19, 22593, liteProject);
-        AssertRecorded("lite+runtime", 19, 23811, liteRuntime);
-        AssertRecorded("lite+operations", 20, 22875, liteOperations);
+        AssertRecorded("full", 55, 46969, full);
+        AssertRecorded("lite", 17, 21837, lite);
+        AssertRecorded("lite+files", 24, 25538, liteFiles);
+        AssertRecorded("lite+editing", 25, 27107, liteEditing);
+        AssertRecorded("lite+decompile", 21, 24599, liteDecompile);
+        AssertRecorded("lite+nuget", 23, 25216, liteNuget);
+        AssertRecorded("lite+project", 20, 23357, liteProject);
+        AssertRecorded("lite+runtime", 20, 24575, liteRuntime);
+        AssertRecorded("lite+operations", 21, 23639, liteOperations);
 
         var enabled = MeasureSurface(
             new McpToolProfileOptions { Profile = "lite" },
             activation => activation.EnableGroup("files"));
-        AssertRecorded("lite+enable:files", 24, 26438, enabled);
-        Assert.Equal(26438, MeasureSurface(new McpToolProfileOptions { Profile = "lite", Groups = "files" }).Utf8Bytes);
+        AssertRecorded("lite+enable:files", 24, 25538, enabled);
+        Assert.Equal(25538, MeasureSurface(new McpToolProfileOptions { Profile = "lite", Groups = "files" }).Utf8Bytes);
     }
 
     private static void AssertRecorded(string label, int count, int bytes, (int Count, int Utf8Bytes) actual)

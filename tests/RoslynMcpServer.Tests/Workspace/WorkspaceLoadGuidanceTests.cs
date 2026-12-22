@@ -1,4 +1,7 @@
+using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcpServer.Services;
+using RoslynMcpServer.Tools;
 using Xunit;
 
 namespace RoslynMcpServer.Tests.Workspace;
@@ -37,6 +40,96 @@ public sealed class WorkspaceLoadGuidanceTests
             {
                 Directory.Delete(root, recursive: true);
             }
+        }
+    }
+
+    [Theory]
+    [InlineData("My App.sln")]
+    [InlineData("My App.slnx")]
+    public async Task One_root_solution_gives_valid_load_arguments_and_hides_nested_copies(string name)
+    {
+        var root = CreateTempRoot();
+        var originalCwd = Environment.CurrentDirectory;
+        var originalEnv = Environment.GetEnvironmentVariable("ROSLYN_MCP_WORKSPACE");
+        try
+        {
+            var copies = Directory.CreateDirectory(Path.Combine(root, "copies")).FullName;
+            for (var i = 0; i < WorkspaceLoadGuidance.DefaultMaxCandidates; i++)
+            {
+                File.WriteAllText(Path.Combine(copies, $"Copy{i}.sln"), string.Empty);
+            }
+
+            var cwd = Directory.CreateDirectory(Path.Combine(root, "repo")).FullName;
+            var solution = Path.Combine(cwd, name);
+            File.WriteAllText(solution, string.Empty);
+            Environment.CurrentDirectory = cwd;
+            Environment.SetEnvironmentVariable("ROSLYN_MCP_WORKSPACE", root);
+
+            var message = WorkspaceLoadGuidance.FormatNoWorkspaceLoadedMessage();
+
+            Assert.Contains("load_workspace", message, StringComparison.Ordinal);
+            Assert.Contains("retry", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("Copy", message, StringComparison.Ordinal);
+            var arguments = Assert.Single(message.Split('`'), part => part.StartsWith('{'));
+            using var json = JsonDocument.Parse(arguments);
+            Assert.Equal(solution, json.RootElement.GetProperty("workspacePath").GetString());
+            Assert.Equal(solution, Assert.Single(WorkspaceLoadGuidance.DiscoverSolutionCandidates(maxCandidates: 1)));
+
+            var manager = SolutionManagerTestFactory.Create();
+            var tools = new NavigationTools(manager, NullLogger<NavigationTools>.Instance);
+            var file = Path.Combine(cwd, "Sample.cs");
+            var references = await tools.FindSymbolReferences(filePath: file, line: 1, column: 1);
+            var calls = await tools.GetCallGraph(file, "Widget", "Run");
+
+            Assert.Contains(arguments, references, StringComparison.Ordinal);
+            Assert.Contains(arguments, calls, StringComparison.Ordinal);
+            Assert.False(manager.HasPublishedSemanticSnapshot);
+        }
+        finally
+        {
+            Environment.CurrentDirectory = originalCwd;
+            Environment.SetEnvironmentVariable("ROSLYN_MCP_WORKSPACE", originalEnv);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Nested_solution_alone_is_a_candidate_and_both_search_roots_keep_their_choices()
+    {
+        var root = CreateTempRoot();
+        var originalCwd = Environment.CurrentDirectory;
+        var originalEnv = Environment.GetEnvironmentVariable("ROSLYN_MCP_WORKSPACE");
+        try
+        {
+            var cwd = Directory.CreateDirectory(Path.Combine(root, "repo")).FullName;
+            var nested = Directory.CreateDirectory(Path.Combine(cwd, "samples")).FullName;
+            File.WriteAllText(Path.Combine(nested, "Sample.sln"), string.Empty);
+            var ignored = Directory.CreateDirectory(Path.Combine(root, "obj")).FullName;
+            File.WriteAllText(Path.Combine(ignored, "Ignored.sln"), string.Empty);
+            Environment.CurrentDirectory = cwd;
+            Environment.SetEnvironmentVariable("ROSLYN_MCP_WORKSPACE", root);
+
+            var message = WorkspaceLoadGuidance.FormatNoWorkspaceLoadedMessage();
+
+            Assert.Contains("Sample.sln", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("Ignored.sln", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("workspacePath", message, StringComparison.Ordinal);
+            Assert.Contains("require-solution=false", message, StringComparison.Ordinal);
+            Assert.Empty(WorkspaceLoadGuidance.DiscoverSolutionCandidates(maxDepth: 0));
+
+            File.WriteAllText(Path.Combine(root, "Root.sln"), string.Empty);
+            File.WriteAllText(Path.Combine(cwd, "App.slnx"), string.Empty);
+            message = WorkspaceLoadGuidance.FormatNoWorkspaceLoadedMessage();
+
+            Assert.Contains("Root.sln", message, StringComparison.Ordinal);
+            Assert.Contains("App.slnx", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("workspacePath", message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.CurrentDirectory = originalCwd;
+            Environment.SetEnvironmentVariable("ROSLYN_MCP_WORKSPACE", originalEnv);
+            Directory.Delete(root, recursive: true);
         }
     }
 
@@ -205,6 +298,38 @@ public sealed class WorkspaceLoadGuidanceTests
 
         Assert.Contains("VS 2026 / MSBuild 18 BuildHost", formatted, StringComparison.Ordinal);
         Assert.DoesNotContain("Failed to find references", formatted, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Empty_test_list_shows_nested_solution_instead_of_reloading_the_root_solution()
+    {
+        var root = CreateTempRoot();
+        var originalCwd = Environment.CurrentDirectory;
+        var originalEnv = Environment.GetEnvironmentVariable("ROSLYN_MCP_WORKSPACE");
+        try
+        {
+            Environment.CurrentDirectory = root;
+            Environment.SetEnvironmentVariable("ROSLYN_MCP_WORKSPACE", root);
+            var app = Path.Combine(root, "App.sln");
+            var directory = Directory.CreateDirectory(Path.Combine(root, "tests"));
+            var tests = Path.Combine(directory.FullName, "Tests.sln");
+            File.WriteAllText(app, string.Empty);
+            File.WriteAllText(tests, string.Empty);
+
+            var message = WorkspaceLoadGuidance.FormatEmptyTestListMessage(app, projectCount: 1);
+
+            Assert.Contains($"Loaded workspace:** `{app}`", message, StringComparison.Ordinal);
+            Assert.Contains($"- `{tests}`", message, StringComparison.Ordinal);
+            Assert.DoesNotContain($"- `{app}`", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("workspacePath", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("retry the query", message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.CurrentDirectory = originalCwd;
+            Environment.SetEnvironmentVariable("ROSLYN_MCP_WORKSPACE", originalEnv);
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [Fact]

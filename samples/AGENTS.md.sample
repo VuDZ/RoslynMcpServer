@@ -19,9 +19,9 @@ You are a Senior C# Developer and Architect using Roslyn MCP. Follow the policy 
 
 ## Quick path
 
-1. **Read-only** (where is X?): `load_workspace` (or rely on `RoslynMcp.jsonc`) → `find_symbol_definition` / `find_usages` / `get_class_skeleton`. Host **Grep** only for plain text (strings, comments, non-C#). If unsure the workspace is loaded, call `load_workspace` again (idempotent; also flushes saved `.cs` from disk). Unsaved editor buffers are not in the Roslyn index.
+1. **Read-only** questions about C# symbols start with `find_symbol_definition` for declarations or `find_usages` for uses. If a query reports no workspace, call `load_workspace` with the intended solution and retry. Unsaved editor buffers are outside the Roslyn index.
 2. **Edit / build / test / run**: full init → dedicated MCP build/test/run/NuGet tools (never shell `dotnet build` / `dotnet test`).
-3. **C# identifier** (type, method, extension): **MCP first** — not host Grep / `search_code` as the opening move. Grep is fallback after MCP finds nothing.
+3. **C# identifiers** need semantic search before grep or delegation. In `lite`, enable `navigation` for `find_symbol_references`, `find_implementations` and `get_call_graph`.
 4. **Secrets**: never paste PAT/passwords into chat or commits; env / user-secrets (see Secrets).
 5. **E2E HTTP/TFS**: no MCP probe — `run_dotnet_run` on a reachable network or skip in headless CI.
 
@@ -52,7 +52,7 @@ Skip full init for a one-line read-only answer if `load_workspace` already succe
 
 - **Never** shell `grep` / `Select-String` / `find`.
 - **C# symbols** (after `load_workspace`): `find_symbol_definition`, `find_usages` (prefer when only the name is known), `find_symbol_references` (when you know the declaring `filePath`). `find_symbol_definition` and `find_symbol_references` accept exact `filePath`+`line`+`column` without `symbolName`. `find_usages` is name-only. `preview` is optional on definition, references, usages, and implementations: omit it to use `RoslynMcp.jsonc` `preview`. Interfaces/bases → `find_implementations`, not `find_usages`.
-- **Plain text**: host Grep / SemanticSearch OK; also fallback if MCP has no symbol. Default `search_code` is the managed file walk — do not assume ripgrep is installed (`useRipgrep` is opt-in).
+- **Plain text** such as strings and comments can be found with `search_code` even in `lite`, without a loaded workspace. It uses a managed file walk by default. Ripgrep is opt-in via `useRipgrep`.
 - Layout: `list_directory_tree` or host file tree. Leftover branding token checks: `search_code` with `caseSensitive=true` (see Description).
 
 ## Build, test, run

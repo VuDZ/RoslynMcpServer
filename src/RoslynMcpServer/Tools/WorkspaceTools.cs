@@ -25,15 +25,10 @@ public sealed class WorkspaceTools
 
     [McpServerTool(Name = "load_workspace", Title = "Load C# workspace")]
     [Description(
-        "Loads a .sln, .slnx, or .csproj into the semantic workspace. Call before C# analysis unless RoslynMcp.jsonc set workspace-path (first semantic tool loads it and waits; does not cancel an in-progress load). "
-        + "A direct .csproj entry point requires require-solution=false in RoslynMcp.jsonc (the default). "
-        + "Compares only arguments you passed: omitted configuration/platform/targetFramework/buildArgs do not clear already-loaded values. "
-        + "A different configuration reloads and keeps platform/TFM you did not mention. Same path with no explicit differences returns the loaded workspace. "
-        + "Optional configuration/platform/targetFramework are MSBuild global properties; targetFramework is required when the project uses TargetFrameworks. "
-        + "Optional buildArgs is a session suffix for later `dotnet build` (probe and pre-test build); do not put -c / -p:Platform / -v / --no-incremental there. "
-        + "briefOutput=true collapses MSBuild/NuGet warnings to category and code counts (default false). Failed loads report bounded details, including whether the graph is usable. "
-        + "logProjectOutputDiagnostics=true logs OutputFilePath/GeneratedFilesOutputDirectory and AnalyzerReference existence to the server log. "
-        + "shadowCopyInSolutionAnalyzers=true rewrites in-solution AnalyzerReferences to private shadow copies (session-sticky; not a RoslynMcp.jsonc key; reset_workspace clears).")]
+        "Open a .sln or .slnx when C# semantic search reports no workspace, then retry the query. "
+        + "A .csproj requires require-solution=false (default). With workspace-path in RoslynMcp.jsonc, the first semantic query loads it and waits. "
+        + "The same path reuses the workspace unless explicit settings differ. Omitted settings persist. "
+        + "Pass targetFramework for multi-targeting.")]
     public async Task<string> LoadWorkspace(
         [Description("Path to a .sln, .slnx, or .csproj file, not a directory.")]
         string workspacePath,

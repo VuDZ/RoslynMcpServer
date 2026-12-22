@@ -324,7 +324,8 @@ public sealed class PluginStartupTests : IDisposable
         var tools = ResolveRuntimeTools(host.Services);
         Assert.Contains(tools, tool => tool.ProtocolTool.Name == SampleToolName);
         Assert.Equal(McpToolCatalog.All.Count(descriptor => descriptor.InLiteCore) + 1, tools.Count);
-        Assert.DoesNotContain(tools, tool => tool.ProtocolTool.Name == "search_code");
+        Assert.Contains(tools, tool => tool.ProtocolTool.Name == "search_code");
+        Assert.DoesNotContain(tools, tool => tool.ProtocolTool.Name == "apply_patch");
     }
 
     [Fact]

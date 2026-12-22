@@ -2,6 +2,7 @@
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using ModelContextProtocol.Server;
 using RoslynMcpServer.Hosting;
 using RoslynMcpServer.Tools;
@@ -136,18 +137,16 @@ public sealed class McpToolHelpTests
                 AbsoluteDeveloperPath.IsMatch(help),
                 $"Help for '{descriptor.Name}' contains a machine-specific path.");
         }
-
-        Assert.DoesNotMatch(AbsoluteDeveloperPath, McpToolHelpCatalog.ServerInstructions);
     }
 
     [Fact]
-    public async Task Inactive_lite_tool_help_still_lists_live_parameters()
+    public async Task Lite_search_help_lists_live_parameters_in_core()
     {
         using var host = BuildHost(new McpToolProfileOptions { Profile = "lite" });
         var tools = host.Services.GetRequiredService<ToolHelpTools>();
         var help = await tools.GetToolHelp("search_code");
 
-        Assert.Contains("- Group: `files` (inactive)", help, StringComparison.Ordinal);
+        Assert.Contains("- Group: `core` (active)", help, StringComparison.Ordinal);
         Assert.Contains("`pattern`", help, StringComparison.Ordinal);
         Assert.Contains("`directoryPath`", help, StringComparison.Ordinal);
         Assert.Contains("`excludeDirectories`", help, StringComparison.Ordinal);
@@ -157,14 +156,48 @@ public sealed class McpToolHelpTests
     }
 
     [Fact]
-    public void Server_instructions_are_one_short_discovery_sentence()
+    public async Task Inactive_navigation_help_explains_how_to_enable_it()
     {
-        Assert.DoesNotContain("load_workspace", McpToolHelpCatalog.ServerInstructions, StringComparison.Ordinal);
-        Assert.Contains("list_tool_groups", McpToolHelpCatalog.ServerInstructions, StringComparison.Ordinal);
-        Assert.Contains("enable_tool_group", McpToolHelpCatalog.ServerInstructions, StringComparison.Ordinal);
-        Assert.Contains("ROSLYN_MCP_TOOL_GROUPS", McpToolHelpCatalog.ServerInstructions, StringComparison.Ordinal);
-        Assert.True(McpToolHelpCatalog.ServerInstructions.Length < 250);
-        Assert.DoesNotContain('\n', McpToolHelpCatalog.ServerInstructions);
+        using var host = BuildHost(new McpToolProfileOptions { Profile = "lite" });
+        var tools = host.Services.GetRequiredService<ToolHelpTools>();
+
+        var help = await tools.GetToolHelp("get_call_graph");
+
+        Assert.Contains("- Group: `navigation` (inactive)", help, StringComparison.Ordinal);
+        Assert.Contains("enable_tool_group", help, StringComparison.Ordinal);
+        Assert.Contains("ROSLYN_MCP_TOOL_GROUPS=navigation", help, StringComparison.Ordinal);
+        Assert.Contains("`methodName`", help, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("full", null, true)]
+    [InlineData("lite", null, false)]
+    [InlineData("lite", "files", false)]
+    [InlineData("lite", "files,NAVIGATION", true)]
+    public void Server_instructions_guide_search_with_the_registered_tools(string profile, string? groups, bool navigation)
+    {
+        using var host = BuildHost(new McpToolProfileOptions { Profile = profile, Groups = groups });
+        var instructions = host.Services.GetRequiredService<IOptions<McpServerOptions>>().Value.ServerInstructions;
+
+        Assert.NotNull(instructions);
+        Assert.InRange(instructions.Length, 1, 512);
+        Assert.DoesNotMatch(AbsoluteDeveloperPath, instructions);
+        Assert.Contains("C# and .NET", instructions, StringComparison.Ordinal);
+        Assert.Contains("Roslyn before grep or delegation", instructions, StringComparison.Ordinal);
+        Assert.Contains("search for the exact tool name, e.g. find_usages", instructions, StringComparison.Ordinal);
+        Assert.Contains("find_symbol_definition for declarations", instructions, StringComparison.Ordinal);
+        Assert.Contains("find_usages for references", instructions, StringComparison.Ordinal);
+        Assert.Contains("search_code for literal text", instructions, StringComparison.Ordinal);
+        Assert.Contains("No workspace? Call load_workspace and retry.", instructions, StringComparison.Ordinal);
+        Assert.Equal(navigation, instructions.Contains("find_symbol_references", StringComparison.Ordinal));
+        Assert.Equal(navigation, instructions.Contains("find_implementations", StringComparison.Ordinal));
+        Assert.Equal(navigation, instructions.Contains("get_call_graph", StringComparison.Ordinal));
+        Assert.Equal(profile == "lite", instructions.Contains("list_tool_groups", StringComparison.Ordinal));
+        Assert.Equal(profile == "lite", instructions.Contains("enable_tool_group", StringComparison.Ordinal));
+        if (!navigation)
+        {
+            Assert.Contains("enable the navigation group", instructions, StringComparison.Ordinal);
+        }
     }
 
     private static void AssertActive(string group, bool expected, string markdown)

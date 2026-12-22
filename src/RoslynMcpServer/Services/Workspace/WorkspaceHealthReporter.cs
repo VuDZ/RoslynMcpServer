@@ -46,8 +46,8 @@ public static class WorkspaceHealthReporter
         sb.AppendLine($"- **Registered MCP tools:** {activation.CurrentToolCount} (use `get_mcp_server_info` for server assembly identity)");
         sb.AppendLine();
         sb.AppendLine(
-            "> **Workflow:** Call `load_workspace` first. Build/test/run via `run_dotnet_build`, `run_dotnet_test`, `run_dotnet_run` — not raw shell `dotnet`. "
-            + "Find usages: `find_usages` / `find_symbol_references` (alias: find_references).");
+            "> **Workflow:** Use `find_symbol_definition` for declarations, `find_usages` for symbol uses "
+            + "and `search_code` for text. Build with `run_dotnet_build` and test with `run_dotnet_test`.");
         return sb.ToString().TrimEnd();
     }
 

@@ -52,6 +52,7 @@
 
 | Где | Что лежит |
 |---|---|
+| [Поиск в новом чате](mcp-search-discovery/README.md) | 2026-12-22 UTC — для 1.7.6 приняты стартовые инструкции, поиск в lite и подсказки при загрузке решения. [Задача 01](mcp-search-discovery/task-01-search-med.md) и [проверка MCP и OpenCode](mcp-search-discovery/validation.md) |
 | [build-output/](build-output/README.md) | 2026-10-05: принято для 1.5.5 — silent-вывод сборки и контекст при неуспехе; Release, основной CI 1264/1264 — [валидация](build-output/validation.md) |
 | [Дефекты из демонстрации на Jellyfin](archive/readme-demo-defects/README.md) | Архивировано 2026-11-21. [Статус нативной проверки](archive/readme-demo-defects/linux-recheck.md#проверка-на-ad7ebb3) |
 | [Загрузка и сборка через solution](archive/solution-entry-policy/README.md) | 2026-11-25: принято в 1.6.4. Загрузка и сборка через решение, подсказка для прямого `.csproj` и настройка её текста. [Отчёт о проверках](archive/solution-entry-policy/validation.md). |

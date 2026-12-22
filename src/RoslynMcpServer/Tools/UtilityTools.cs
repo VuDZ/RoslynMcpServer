@@ -532,8 +532,8 @@ public sealed class UtilityTools
 
     [McpServerTool(Name = "search_code", Title = "SearchCode")]
     [Description(
-        "Text search on disk. Defaults to managed, case-insensitive .cs search. "
-        + "For declarations use find_symbol_definition.")]
+        "Search disk files for literal text or regex, including strings and comments. No workspace required. "
+        + "Defaults to managed, case-insensitive .cs search. For symbols use find_symbol_definition or find_usages.")]
     public async Task<string> SearchCode(
         [Description("Literal text or regex.")] string pattern,
         [Description("Root. Omit for workspace and project directories plus linked sources, or CWD without a workspace.")] string? directoryPath = null,

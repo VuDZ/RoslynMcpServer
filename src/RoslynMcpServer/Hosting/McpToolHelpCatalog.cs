@@ -6,15 +6,28 @@ namespace RoslynMcpServer.Hosting;
 /// </summary>
 public static class McpToolHelpCatalog
 {
-    public const string ServerInstructions =
-        "Call list_tool_groups, get_tool_help, and enable_tool_group; clients that ignore tools/list_changed should restart with ROSLYN_MCP_TOOL_GROUPS.";
-
     private const string TestEnvironmentHelp =
         " The environment object overrides non-secret strings for this dotnet test only. "
         + "ROSLYN_MCP_ANALYZER_LIFECYCLE accepts \"0\" or \"1\". The server operator can allow other exact variable names "
         + "in ROSLYN_MCP_TEST_ENVIRONMENT_ALLOWLIST (comma-separated). Tests can print their own environment.";
 
     public static IReadOnlyDictionary<string, McpToolHelpEntry> Entries { get; } = Build();
+
+    public static string BuildServerInstructions(McpToolSurface surface)
+    {
+        const string search =
+            "For C# and .NET, use Roslyn before grep or delegation. "
+            + "If tools are deferred, search for the exact tool name, e.g. find_usages, instead of listing the catalog. "
+            + "Use find_symbol_definition for declarations, find_usages for references and search_code for literal text. "
+            + "No workspace? Call load_workspace and retry.";
+        var navigation = surface.RegisteredTools.Any(tool => tool.Group == McpToolGroups.Navigation)
+            ? " Use find_symbol_references for positions, find_implementations for subtypes and get_call_graph for callers."
+            : " For implementations and call graphs, enable the navigation group.";
+        var discovery = surface.Profile == McpToolProfileOptions.LiteProfile
+            ? " In lite, use list_tool_groups and enable_tool_group to add missing tools."
+            : string.Empty;
+        return search + navigation + discovery;
+    }
 
     public static bool TryGet(string toolName, out McpToolHelpEntry entry)
     {
@@ -36,7 +49,7 @@ public static class McpToolHelpCatalog
         {
             ["list_tool_groups"] = new()
             {
-                Workflow = "Call this first on a lite profile to see which groups are active and which tool names they contain.",
+                Workflow = "Use this in lite to find the group for a missing tool. Call enable_tool_group with that group name.",
                 RelatedTools = ["get_tool_help", "enable_tool_group"],
             },
             ["get_tool_help"] = new()

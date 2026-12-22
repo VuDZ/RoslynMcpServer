@@ -161,7 +161,7 @@ Set-Location C:/src/YourApp
 
 ## Профили инструментов
 
-По умолчанию **`full`** (все публичные тулы). **`lite`** стартует с 16 core-тулов. Дополнительные группы — при старте процесса или, если клиент обрабатывает `notifications/tools/list_changed`, во время сессии.
+По умолчанию включён **`full`** со всеми публичными инструментами. В **`lite`** сразу доступны 17 основных инструментов. Дополнительные группы — при старте процесса или, если клиент обрабатывает `notifications/tools/list_changed`, во время сессии.
 
 | Переменная | Значения | Эффект |
 | --- | --- | --- |
@@ -174,8 +174,8 @@ Set-Location C:/src/YourApp
 
 | Группа | Назначение | Тулов |
 | --- | --- | ---: |
-| `core` | workspace, поиск символов, build, test, help | 16 (lite по умолчанию) |
-| `files` | чтение/поиск/патч с диска, `get_code_skeleton` | 8 |
+| `core` | Рабочая область, поиск символов и текста (`search_code`), сборка, тесты, справка | 17 (lite по умолчанию) |
+| `files` | Чтение и правка файлов, просмотр каталогов и структуры кода | 7 |
 | `navigation` | иерархия типов, ссылки по известному объявлению, граф вызовов | 3 |
 | `editing` | AST, code fixes, format, rename | 8 |
 | `decompile` | сторонние сборки | 4 |
@@ -184,11 +184,11 @@ Set-Location C:/src/YourApp
 | `runtime` | `run`, список тестов, сырой `dotnet` | 3 |
 | `operations` | логи, scratchpad, stop | 4 |
 
-`list_tool_groups` / `get_tool_help` / `enable_tool_group` — Markdown-справка и runtime-включение. `tools/list` остаётся JSON Schema. Если клиент не обновляет список после `tools/list_changed`, перезапустите с `ROSLYN_MCP_TOOL_GROUPS=<group>`. Компактный `tools/list` в UTF-8 занимает **47 803 байт для 55 инструментов full** и **21 073 байт для 16 инструментов lite**.
+`list_tool_groups` / `get_tool_help` / `enable_tool_group` — Markdown-справка и runtime-включение. `tools/list` остаётся JSON Schema. Если клиент не обновляет список после `tools/list_changed`, перезапустите с `ROSLYN_MCP_TOOL_GROUPS=<group>`. Компактный `tools/list` в UTF-8 занимает **46 969 байт для 55 инструментов full** и **21 837 байт для 17 инструментов lite**.
 
-## Cursor: как заставить агента реально вызывать tools
+## Настройка агента
 
-Положите **session policy** в app-репозиторий, иначе клиент часто игнорирует MCP-тулы.
+При подключении сервер передаёт краткую инструкцию по поиску в C# с учётом доступных инструментов. Чтобы в `lite` сразу были доступны поиск реализаций и граф вызовов, задайте `ROSLYN_MCP_TOOL_GROUPS=navigation`. Клиент решает, какие инструкции и инструменты получит агент. Правила работы с конкретным репозиторием храните в самом репозитории.
 
 **Канонический файл:** [`AGENTS.md.sample`](../samples/AGENTS.md.sample) — скопируйте в приложение как `AGENTS.md` (или влейте во фрагменты `.cursor/rules`). Текст на EN (LLM лучше следуют английским императивам). Это только политика (когда / MCP vs host / запреты); параметры тулов — в Description и в [справочнике инструментов](tools.ru.md).
 
@@ -201,10 +201,10 @@ Set-Location C:/src/YourApp
 - проверить сервер через `get_mcp_server_info`; отсутствующие `lite`-tools — через `list_tool_groups` / `enable_tool_group`
 - Опциональный `RoslynMcp.jsonc` читается рядом с exe, в пользовательском каталоге и в cwd. Cwd перекрывает обычные настройки. Для настройки `plugins` используется конфиг рядом с exe или в пользовательском каталоге. `ROSLYN_MCP_WORKSPACE` в начале процесса ставит cwd на корень репозитория. Ключи: `workspace-path`, `configuration`, `platform`, `target-framework`, `max-results`, `preview`, `ripgrep-path`. Нет файла — вызывайте `load_workspace` сами. Первый семантический tool при `workspace-path` грузит решение и ждёт; чужую загрузку не отменяет. `load_workspace` сравнивает только переданные аргументы (опущенные не сбрасывают уже загруженные). Пример — `RoslynMcp.jsonc.sample`.
 - `require-solution` и `direct-project-guidance` управляют [загрузкой и сборкой проекта напрямую](#загрузка-и-сборка-проекта-напрямую).
-- после `load_workspace` (или lazy из jsonc) объявления C# — MCP `find_symbol_definition` / `find_usages`, не текстовый поиск и не выдуманный `search`
+- для объявлений C# используйте `find_symbol_definition`, для использований — `find_usages`. Если запрос сообщает, что решение не загружено, вызовите `load_workspace` и повторите запрос.
 - нет target `Compile` при load — повторить с `targetFramework` (inner TFM); это не SDK mismatch
 - VS 2026 BuildHost / `XMakeElements` — это не SDK mismatch; нужен MCP 1.0.35+ или один SDK-style `.csproj`
-- текст по файлам — host Grep IDE, не shell grep
+- для поиска текста в файлах используйте `search_code`
 - сборка/тесты — только MCP `run_dotnet_build` / `run_dotnet_test`
 - запись файлов — IDE: нативные правки; headless: MCP `apply_patch` / AST
 - полный текст политики — в `AGENTS.md.sample`

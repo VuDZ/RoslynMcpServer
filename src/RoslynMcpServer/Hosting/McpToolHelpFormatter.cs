@@ -25,7 +25,7 @@ public static class McpToolHelpFormatter
         sb.AppendLine($"Startup groups: {activation.FormatStartupGroupsMarkdown()}.");
         sb.AppendLine($"Dynamic groups: {activation.FormatDynamicGroupsMarkdown()}.");
         sb.AppendLine();
-        sb.AppendLine("Call `enable_tool_group` to add one group to this session. Clients that ignore `tools/list_changed` should restart with `ROSLYN_MCP_TOOL_PROFILE=lite` and `ROSLYN_MCP_TOOL_GROUPS=decompile,nuget`. In `full`, extra groups are recorded but do not change the set.");
+        sb.AppendLine("Use `get_tool_help` for details and `enable_tool_group` to add one group to this session. Clients that ignore `tools/list_changed` should restart with `ROSLYN_MCP_TOOL_PROFILE=lite` and the desired groups, e.g. `ROSLYN_MCP_TOOL_GROUPS=navigation,files`. In `full`, extra groups are recorded but do not change the set.");
         sb.AppendLine();
 
         foreach (var group in McpToolGroups.All)
@@ -106,6 +106,13 @@ public static class McpToolHelpFormatter
         sb.AppendLine();
         sb.AppendLine($"- Kind: {descriptor.Classification}");
         sb.AppendLine($"- Group: `{descriptor.Group}` ({(registered ? "active" : "inactive")})");
+        if (!registered)
+        {
+            sb.AppendLine(
+                $"- Call `enable_tool_group` with `group={descriptor.Group}`. "
+                + $"If the client ignores `tools/list_changed`, restart with `ROSLYN_MCP_TOOL_GROUPS={descriptor.Group}`.");
+        }
+
         if (!string.IsNullOrWhiteSpace(extra.Prerequisites))
         {
             sb.AppendLine($"- Prerequisites: {extra.Prerequisites}");

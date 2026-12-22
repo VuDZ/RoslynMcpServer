@@ -26,9 +26,9 @@ public sealed class NavigationTools
 
     [McpServerTool(Name = "find_symbol_references", Title = "Find symbol references")]
     [Description(
-        "Find semantic references after load_workspace. Search by name/FQN, a unique declaration in a file, or a position. "
-        + "Linked sites appear once per group. Unbound calls may be missing. Check the caller with get_diagnostics_for_file. "
-        + "Use overflowCursor for more results.")]
+        "Find semantic references to a specific C# declaration or overload by file and position. Also accepts a unique declaration in a file or a name/FQN. "
+        + "Requires a loaded workspace. Linked sites appear once per group. Unbound calls may be missing. "
+        + "Check the caller with get_diagnostics_for_file. Use overflowCursor for more results.")]
     public async Task<string> FindSymbolReferences(
         [Description("Simple name or exact FQN (no global:: or ()). Optional with filePath+line+column. Case-insensitive across the solution, case-sensitive in a file.")]
         string? symbolName = null,
@@ -103,9 +103,7 @@ public sealed class NavigationTools
             var document = await _solutionManager.FindDocumentAsync(fullPath, cancellationToken);
             if (document is null)
             {
-                return ToolTelemetry.TraceFailureAndReturn(
-                    toolName,
-                    $"Could not resolve Roslyn document for file: `{fullPath}`.");
+                return ToolTelemetry.TraceFailureAndReturn(toolName, FormatMissingDocument(fullPath));
             }
 
             var publishedDocument = document;
@@ -269,7 +267,7 @@ public sealed class NavigationTools
 
     [McpServerTool(Name = "find_symbol_definition", Title = "Find symbol definitions in workspace")]
     [Description(
-        "Find declarations after load_workspace. Search by name with optional symbolKind, or select a unique file declaration or position. "
+        "Find where a C# symbol is declared in the loaded workspace. Search by name and optional symbolKind, or use a unique file declaration or position. "
         + "Linked declarations share one entry with kind, projects, column and FQN. Use overflowCursor for more results.")]
     public async Task<string> FindSymbolDefinition(
         [Description("Name. Optional with filePath+line+column. Case-insensitive across the solution, case-sensitive in a file.")]
@@ -511,8 +509,8 @@ public sealed class NavigationTools
 
     [McpServerTool(Name = "find_usages", Title = "Find symbol usages across solution")]
     [Description(
-        "Name-based alias of find_symbol_references after load_workspace. Returns all declaration groups for a simple name or exact FQN. "
-        + "Unbound calls may be missing. For interface or base hierarchy use find_implementations.")]
+        "Find semantic uses of a C# symbol by simple name or exact FQN across the loaded workspace. "
+        + "Lists all matching declaration groups. Unbound calls may be missing. Use find_implementations for type hierarchies.")]
     public async Task<string> FindUsages(
         [Description("Simple name (case-insensitive) or exact FQN (Namespace.Type or Namespace.Type.Member; no global::, no ()).")]
         string symbolName,
@@ -567,9 +565,8 @@ public sealed class NavigationTools
 
     [McpServerTool(Name = "find_implementations", Title = "Find interface implementations or derived types")]
     [Description(
-        "Finds interface implementations or derived types. Requires load_workspace. "
-        + "Short name: section per base. Use a section's qualified name to select its base. "
-        + "Optional maxResults/preview/overflowCursor. Not find_usages or text search.")]
+        "Find types that implement an interface or derive from a base type in the loaded workspace. "
+        + "Short names return one section per base. Use a qualified name to select one. Optional maxResults/preview/overflowCursor.")]
     public async Task<string> FindImplementations(
         [Description("Simple name or exact qualified declaration name, e.g. Demo.IProvider<T>.")]
         string symbolName,
@@ -1249,7 +1246,7 @@ public sealed class NavigationTools
 
     [McpServerTool(Name = "get_call_graph", Title = "Get method call graph")]
     [Description(
-        "Callers/callees. Requires load_workspace. Overloads: line+column (not first).")]
+        "Trace callers and callees of a C# method in the loaded workspace. Specify line and column to resolve overloads.")]
     public async Task<string> GetCallGraph(
         [Description(".cs file with the method.")] string filePath,
         [Description("Containing class.")] string className,
@@ -1267,7 +1264,7 @@ public sealed class NavigationTools
             var document = await _solutionManager.FindDocumentAsync(fullPath, cancellationToken).ConfigureAwait(false);
             if (document is null)
             {
-                return ToolTelemetry.TraceFailureAndReturn(toolName, $"Document not in workspace: `{fullPath}`. Call `load_workspace` first.");
+                return ToolTelemetry.TraceFailureAndReturn(toolName, FormatMissingDocument(fullPath));
             }
 
             var publishedDocument = document;
@@ -1316,6 +1313,11 @@ public sealed class NavigationTools
                 WorkspaceLoadGuidance.FormatCaughtException(ex, $"Failed: {ex.Message}"));
         }
     }
+
+    private string FormatMissingDocument(string fullPath) =>
+        _solutionManager.HasPublishedSemanticSnapshot
+            ? $"Document not in workspace: `{fullPath}`."
+            : _solutionManager.FormatNoPublishedSolutionMessage("Error: No active workspace.");
 
     private readonly SolutionManager _solutionManager;
     private readonly ILogger<NavigationTools> _logger;

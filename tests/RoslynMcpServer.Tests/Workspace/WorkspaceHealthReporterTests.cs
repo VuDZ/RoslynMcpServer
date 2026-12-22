@@ -1,3 +1,6 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.Extensions.DependencyInjection;
+using RoslynMcpServer.Hosting;
 using RoslynMcpServer.Services;
 using Xunit;
 
@@ -5,6 +8,23 @@ namespace RoslynMcpServer.Tests.Workspace;
 
 public sealed class WorkspaceHealthReporterTests
 {
+    [Fact]
+    public void Loaded_workspace_recommends_available_search_tools_without_reloading()
+    {
+        using var services = new ServiceCollection()
+            .AddLogging()
+            .AddRoslynMcpCoreServices(new McpToolProfileOptions { Profile = "lite" })
+            .BuildServiceProvider();
+        using var workspace = new AdhocWorkspace();
+        var activation = services.GetRequiredService<McpToolActivationService>();
+
+        var health = WorkspaceHealthReporter.BuildHealthSection("App.sln", workspace.CurrentSolution, activation);
+
+        Assert.Contains("`find_usages`", health, StringComparison.Ordinal);
+        Assert.DoesNotContain("find_references", health, StringComparison.Ordinal);
+        Assert.DoesNotContain("load_workspace", health, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void HasRestoreAssets_missing_obj_does_not_throw()
     {
