@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using RoslynMcpServer.Diagnostics;
 
 namespace RoslynMcpServer.Services.Workspace;
@@ -31,9 +32,26 @@ public static class WorkspaceLoadGuidance
     {
         var sb = new StringBuilder();
         sb.AppendLine(leadingSentence ?? "Error: No workspace loaded.");
+        var roots = DiscoverSolutionCandidates(maxCandidates: 2, maxDepth: 0);
+        if (roots.Count == 1)
+        {
+            var arguments = JsonSerializer.Serialize(new { workspacePath = roots[0] });
+            sb.AppendLine($"Call `load_workspace` with `{arguments}`, then retry the query.");
+            return sb.ToString().TrimEnd();
+        }
+
         sb.AppendLine(
-            "Call `load_workspace` with the absolute path to your `.sln`, `.slnx`, or entry `.csproj`.");
-        AppendSolutionCandidates(sb);
+            "Call `load_workspace` with the absolute path to a `.sln` or `.slnx`, then retry the query. "
+            + "A direct `.csproj` requires `require-solution=false`.");
+        var candidates = DiscoverSolutionCandidates();
+        if (candidates.Count == 0)
+        {
+            sb.AppendLine("No `.sln`/`.slnx` candidates found under `ROSLYN_MCP_WORKSPACE` or the current directory.");
+            sb.AppendLine("Set MCP env `ROSLYN_MCP_WORKSPACE` to the repo root, or pass an absolute solution path.");
+            return sb.ToString().TrimEnd();
+        }
+
+        AppendSolutionCandidates(sb, candidates);
         return sb.ToString().TrimEnd();
     }
 
@@ -431,7 +449,15 @@ public static class WorkspaceLoadGuidance
 
         sb.AppendLine(
             "- **Next step:** call `load_workspace` with the absolute path to the `.sln`/`.slnx` that contains the test projects, then retry `get_test_list`.");
-        AppendSolutionCandidates(sb);
+        // A root solution can already be loaded while the test projects live in a nested solution.
+        var alternatives = DiscoverSolutionCandidates()
+            .Where(path => string.IsNullOrWhiteSpace(loadedWorkspacePath) || !PathsEqual(path, loadedWorkspacePath))
+            .ToArray();
+        if (alternatives.Length > 0)
+        {
+            AppendSolutionCandidates(sb, alternatives);
+        }
+
         return sb.ToString().TrimEnd();
     }
 
@@ -557,16 +583,65 @@ public static class WorkspaceLoadGuidance
         return sb.ToString().TrimEnd();
     }
 
-    private static void AppendSolutionCandidates(StringBuilder sb)
+    public static IReadOnlyList<string> DiscoverSolutionCandidates(
+        int maxCandidates = DefaultMaxCandidates,
+        int maxDepth = DefaultMaxDepth)
     {
-        var candidates = DiscoverSolutionCandidates();
-        if (candidates.Count == 0)
+        if (maxCandidates <= 0)
         {
-            sb.AppendLine("No `.sln`/`.slnx` candidates found under `ROSLYN_MCP_WORKSPACE` or the current directory.");
-            sb.AppendLine("Set MCP env `ROSLYN_MCP_WORKSPACE` to the repo root, or pass an absolute solution path.");
-            return;
+            return [];
         }
 
+        // Start both roots at depth zero so nested copies cannot crowd out a solution in the other root.
+        var queue = new Queue<(string Path, int Depth)>();
+        foreach (var root in GetSearchRoots())
+        {
+            queue.Enqueue((root, 0));
+        }
+
+        var found = new List<string>();
+        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        while (queue.TryDequeue(out var directory))
+        {
+            var (current, depth) = directory;
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(current))
+                {
+                    if (WorkspaceInputPath.IsSolution(WorkspaceInputPath.Classify(file)) && seen.Add(file))
+                    {
+                        found.Add(file);
+                        if (found.Count >= maxCandidates)
+                        {
+                            return found;
+                        }
+                    }
+                }
+
+                if (depth >= maxDepth)
+                {
+                    continue;
+                }
+
+                foreach (var sub in Directory.EnumerateDirectories(current))
+                {
+                    if (!ExcludedDirectoryNames.Contains(Path.GetFileName(sub)))
+                    {
+                        queue.Enqueue((sub, depth + 1));
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A missing or unreadable directory should not hide candidates from other directories.
+            }
+        }
+
+        return found;
+    }
+
+    private static void AppendSolutionCandidates(StringBuilder sb, IEnumerable<string> candidates)
+    {
         sb.AppendLine("Candidate solution files:");
         foreach (var path in candidates)
         {
@@ -574,15 +649,8 @@ public static class WorkspaceLoadGuidance
         }
     }
 
-    public static IReadOnlyList<string> DiscoverSolutionCandidates(
-        int maxCandidates = DefaultMaxCandidates,
-        int maxDepth = DefaultMaxDepth)
+    private static List<string> GetSearchRoots()
     {
-        if (maxCandidates <= 0)
-        {
-            return Array.Empty<string>();
-        }
-
         var roots = new List<string>();
         var env = Environment.GetEnvironmentVariable("ROSLYN_MCP_WORKSPACE");
         if (!string.IsNullOrWhiteSpace(env))
@@ -614,86 +682,7 @@ public static class WorkspaceLoadGuidance
             // ignore
         }
 
-        var found = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var root in roots)
-        {
-            CollectSolutions(root, maxDepth, maxCandidates, found, seen);
-            if (found.Count >= maxCandidates)
-            {
-                break;
-            }
-        }
-
-        return found;
-    }
-
-    private static void CollectSolutions(
-        string root,
-        int maxDepth,
-        int maxCandidates,
-        List<string> found,
-        HashSet<string> seen)
-    {
-        var queue = new Queue<(string Path, int Depth)>();
-        queue.Enqueue((root, 0));
-
-        while (queue.Count > 0 && found.Count < maxCandidates)
-        {
-            var (current, depth) = queue.Dequeue();
-
-            try
-            {
-                foreach (var file in Directory.EnumerateFiles(current))
-                {
-                    if (!WorkspaceInputPath.IsSolution(WorkspaceInputPath.Classify(file)))
-                    {
-                        continue;
-                    }
-
-                    var full = Path.GetFullPath(file);
-                    if (seen.Add(full))
-                    {
-                        found.Add(full);
-                        if (found.Count >= maxCandidates)
-                        {
-                            return;
-                        }
-                    }
-                }
-            }
-            catch
-            {
-                continue;
-            }
-
-            if (depth >= maxDepth)
-            {
-                continue;
-            }
-
-            IEnumerable<string> subDirs;
-            try
-            {
-                subDirs = Directory.EnumerateDirectories(current);
-            }
-            catch
-            {
-                continue;
-            }
-
-            foreach (var sub in subDirs)
-            {
-                var name = Path.GetFileName(sub);
-                if (ExcludedDirectoryNames.Contains(name))
-                {
-                    continue;
-                }
-
-                queue.Enqueue((sub, depth + 1));
-            }
-        }
+        return roots;
     }
 
     private static bool PathsEqual(string a, string b)

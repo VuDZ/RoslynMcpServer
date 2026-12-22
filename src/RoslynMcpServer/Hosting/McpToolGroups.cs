@@ -28,8 +28,8 @@ public static class McpToolGroups
 
     public static string Describe(string group) => group switch
     {
-        Core => "Workspace, navigation, build, and test essentials.",
-        Files => "Disk file read, search, and patch.",
+        Core => "Workspace, semantic symbol search, text search on disk, builds and tests.",
+        Files => "Read and patch files, inspect code and list directories.",
         Navigation => "Type hierarchy, references from a known declaration, and call graph.",
         Editing => "AST edits, code fixes, format, and rename.",
         Decompile => "Inspect third-party assemblies.",

@@ -17,7 +17,15 @@ Every tool also describes itself: `get_tool_help` returns the live parameters of
 
 When a tool accepts `filePath`, relative values are resolved against the loaded workspace root after `load_workspace`; if no workspace is loaded, fallback is `Environment.CurrentDirectory`.
 
-There are **55** registered tools in the default `full` profile (see list below). A `lite` profile starts with **16** core tools; extra groups use `ROSLYN_MCP_TOOL_GROUPS` or `enable_tool_group`. Nine attributed methods stay out of `tools/list` until v2 and are not callable: `remove_using`, `organize_usings`, `add_property_to_class`, `add_field_to_class`, `add_type_to_class_bases`, `remove_member`, `implement_interface`, `extract_interface`, `move_type_to_new_file`.
+There are **55** registered tools in the default `full` profile (see list below). The `lite` profile starts with **17** core tools. Add groups with `ROSLYN_MCP_TOOL_GROUPS` or `enable_tool_group`. Nine attributed methods stay out of `tools/list` until v2 and are not callable: `remove_using`, `organize_usings`, `add_property_to_class`, `add_field_to_class`, `add_type_to_class_bases`, `remove_member`, `implement_interface`, `extract_interface`, `move_type_to_new_file`.
+
+### Choosing a search tool
+
+Use Roslyn for C# symbols before grep or delegation. Both profiles include `find_symbol_definition` for declarations and `find_usages` for uses by name. Use `search_code` for strings, comments and regular expressions on disk, even without a loaded workspace.
+
+The `navigation` group adds `find_symbol_references` for a known source position, `find_implementations` for interface implementations and derived types, and `get_call_graph` for callers and callees. In `lite`, use `enable_tool_group` with `group=navigation` if needed.
+
+If a semantic query reports no workspace, call `load_workspace` and retry. The server checks `ROSLYN_MCP_WORKSPACE` and the current directory first. A single solution directly in those roots gets ready-to-use arguments. Otherwise, choose the intended solution from the candidates or supply its absolute path. Discovery alone never opens a solution.
 
 ### Workspace / Roslyn
 
@@ -199,7 +207,7 @@ Each compiler diagnostic includes severity, **line**, **column**, an ID such as 
 
 **Behavior:** Locations beyond `maxResults` are stored in-process behind a cursor (not silent drop; not a host `%Temp%` path). Unknown/expired cursor → human error. File+line mode uses the same cursor scheme.
 
-**Model guidance:** after `load_workspace`, use this for “where is X **declared**?” — do **not** answer that with plain-text search or invent a generic tool named `search`. For free-text matches across files, use your client’s built-in **`grep`** tool (not `bash`/`PowerShell` grep). This tool avoids `bin/`/`obj/` and uses Roslyn. **Saved** `.cs` (IDE/git) are applied before search; unsaved buffers are ignored — no `reset_workspace` for ordinary saves. Omit `filePath`/`line` for solution-wide name search; pass `filePath` without `line` for the single declaration in that file (prints every in-source location, including partial parts, each with column and full name); several matches → error with FQN and identifier coordinates; pass `filePath`+`line` to go to the definition of the symbol under that position.
+Use `find_symbol_definition` to locate a C# declaration in the loaded solution. For text matches across files, use `search_code`. Roslyn sees saved changes to existing `.cs` files without a reset and ignores unsaved editor buffers. Omit `filePath` and `line` for a solution-wide name search. A file without a line must contain one matching declaration. The result lists every source location, including partial declarations, with columns and fully qualified names. Ambiguous results include qualified names and identifier coordinates. To resolve a position, pass `filePath`, `line` and either `column` or a name that matches one identifier on the line.
 
 Optional `preview: bool?` appends each definition's source line (up to 400 characters), including overflow chunks. The explicit argument overrides `RoslynMcp.jsonc` `preview`; otherwise the default is false. With exact `filePath`+`line`+`column`, `symbolName` may be omitted.
 </details>
@@ -596,7 +604,7 @@ Git checks each linked source in its own worktree. A parent repository's listing
 
 The managed walk reads files concurrently. Lines from one file retain their order, but results from different files can interleave. A listing stops at `maxResults` (up to 500). A count at that limit is a lower bound. On timeouts or I/O errors, use the scan ID with `tail_tool_log` to locate the run. Traversal and read times sum active work across workers and can exceed elapsed time. If more than three operations fail, a breakdown by exception and error code supplements the examples. Check the scan count and partial-result warnings. A read failure preserves earlier matches. A search that scanned zero files cannot establish that the text is absent.
 
-**Agent note:** if your client exposes a built-in **`grep`** tool, prefer that for ad-hoc text search (never shell-driven grep). Use this MCP tool when you need search inside the workspace from the Roslyn MCP process. Do not assume ripgrep is installed.
+Use `search_code` for literal text and regular expressions in files, including comments and strings. It works without a loaded workspace. Only `useRipgrep=true` requires ripgrep.
 </details>
 
 <details>
@@ -649,7 +657,7 @@ The managed walk reads files concurrently. Lines from one file retain their orde
 - `line: int?` — optional 1-based line; must be passed together with `column`
 - `column: int?` — optional 1-based column; must be passed together with `line`
 
-**Scope:** C# symbols only (types/members/namespaces as symbols). For project folder / `.csproj` / solution graph use `rename_project`. For README/rules/URLs use host Grep/edit.
+**Scope:** C# symbols only (types/members/namespaces as symbols). For project folder / `.csproj` / solution graph use `rename_project`. For README files, rules and URLs, locate the text with `search_code` and edit it directly.
 
 **Behavior:** Without position, several same-named declarations in the file is an error (FQN + line:column) and nothing is written. With `line`+`column`, resolves a declaration or usage in that file. Persist goes through the same write boundary as `apply_code_fix`. Unsupported analyzer-reference diffs are rejected before writes. Partial save reports Status, Reason, and known saved paths — not full success of the rename. Preview remains the default.
 </details>
@@ -700,7 +708,7 @@ When a workspace warning appears, check here for the reason and first recorded p
 
 **Parameters:** *(none)*
 
-Use after `dotnet publish` to verify the MCP host picked up the new binary. Expect the `Version` from `RoslynMcpServer.csproj`, **55** tools on `full`, or **16** on `lite`.
+Use after `dotnet publish` to verify the MCP host picked up the new binary. Expect the `Version` from `RoslynMcpServer.csproj`, **55** built-in tools on `full`, or **17** on `lite` without extra groups.
 The report includes the server process working set and the number of physical loads that published a nonempty workspace without blocking diagnostics since startup. An incomplete graph can still answer semantic queries. A change to an unindexed file alone appears in server info and forces reevaluation at the next load without a repeated membership warning on symbol lookups. The count persists across cache hits and `reset_workspace`.
 
 </details>
@@ -718,7 +726,7 @@ Does not enable groups. Use `enable_tool_group` or restart with `ROSLYN_MCP_TOOL
 <summary><code>get_tool_help</code> — Markdown help for one public tool (kind, group, live parameters).</summary>
 
 **Parameters:**
-- `toolName: string` — exact public tool name (e.g. `find_usages`). Unknown names return close matches.
+- `toolName: string` — exact public tool name (e.g. `find_usages`). Unknown names return close matches. Help for an inactive tool explains how to enable its group.
 
 </details>
 

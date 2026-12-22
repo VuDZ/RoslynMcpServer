@@ -4,6 +4,9 @@ Tracks MCP tools relevant to [`AGENTS.md.sample`](AGENTS.md.sample) (copy into a
 
 ### Unreleased
 
+- Startup instructions guide agents to Roslyn for C# declarations, usages, implementations and calls. The guidance reflects the tools available at startup.
+- `search_code` moved from `files` to `core`. Plain `lite` now has 17 tools and `files` adds seven. The tool sets for `lite` with `files` and the default `full` profile are unchanged.
+- When a semantic query has no workspace, a single root solution gets ready-to-use `load_workspace` arguments. Multiple solutions remain a choice. The server never loads a discovered candidate automatically.
 - Managed `search_code` walks directories once, reads files concurrently with bounded buffering and reuses line buffers. Use `excludeDirectories` to skip child directories or `respectGitIgnore` to follow Git ignore rules.
 - `find_symbol_definition` and `find_symbol_references` check linked project contexts at a position. Select a binding by project name or project file path when a shared call resolves differently across projects.
 - `get_diagnostics_for_file` reports compiler diagnostics for each project containing a linked file. Use `project` to narrow the response to one project.

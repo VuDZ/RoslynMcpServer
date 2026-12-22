@@ -82,7 +82,7 @@ So the setting does what the comment says and nothing more. A 404 becomes `null`
 | **Change code** | Semantic rename with preview, Roslyn code fixes, syntax-tree edits (usings, methods, method bodies), project rename, NuGet add/remove, `dotnet format`. |
 | **Verify** | Build, test (by project, class, method or VSTest filter), run, NuGet audit. Results come back parsed. The full log stays on the server and is read by cursor when needed. |
 
-The tools are built for an agent's context window. Long result lists are capped and continue through an overflow cursor. A `lite` profile starts with 16 core tools for small local models, and the agent can enable more groups during the session. `get_tool_help` explains any tool on request. Plugins can add your own tools that work on the loaded solution ([plugin guide](samples/RoslynMcpPlugin/README.md)).
+The tools are built for an agent's context window. Long result lists are capped and continue through an overflow cursor. The `lite` profile starts with 17 core tools, including `find_symbol_definition` for declarations, `find_usages` for symbol uses and `search_code` for text. Enable `navigation` for implementations, references at a specific position and call graphs. `get_tool_help` explains any tool on request. Plugins can add your own tools that work on the loaded solution ([plugin guide](samples/RoslynMcpPlugin/README.md)).
 
 ## Quick start
 
@@ -185,7 +185,9 @@ The archive includes `install2opencode.ps1`. Run it with PowerShell (`pwsh` on L
 
 </details>
 
-**3. Tell the agent to use it.** This step is easy to skip, and it matters more than it looks. A connected server only makes tools *available*. Left to its habits, the agent still reaches for grep and `dotnet build` in the shell. The archive ships [`AGENTS.md.sample`](samples/AGENTS.md.sample), a policy that tells the agent when to use which tool: load the workspace first, look up C# identifiers through Roslyn, run builds and tests through the MCP tools. Copy it into your repository as `AGENTS.md`, or merge it into an existing one. Codex, Cursor and OpenCode read `AGENTS.md`. For Claude Code, add a line with `@AGENTS.md` to `CLAUDE.md`.
+**3. Add repository rules.** At startup the server sends guidance on using Roslyn for C# symbols and `search_code` for text. The client decides which instructions and tools reach the agent. If a semantic query reports no workspace, the agent can call `load_workspace` and retry. With `workspace-path` configured, the first semantic query loads the workspace automatically.
+
+Copy [`AGENTS.md.sample`](samples/AGENTS.md.sample) into your repository as `AGENTS.md`, or merge it into an existing one. Use it to specify your solution, build and test commands, and when to use MCP tools. Codex, Cursor and OpenCode read `AGENTS.md`. For Claude Code, add a line with `@AGENTS.md` to `CLAUDE.md`.
 
 **4. Try it.** Restart the client, then ask:
 

@@ -161,7 +161,7 @@ Restart OpenCode or reload MCP servers after running the script.
 
 ## Tool profiles
 
-Default is **`full`** (every public tool). A **`lite`** session starts with the 16-tool core so local models spend less context on `tools/list`. Extra groups can be added at process start or, on clients that honor `notifications/tools/list_changed`, during the session.
+Default is **`full`** (every public tool). A **`lite`** session starts with the 17-tool core so local models spend less context on `tools/list`. Extra groups can be added at process start or, on clients that honor `notifications/tools/list_changed`, during the session.
 
 | Variable | Values | Effect |
 | --- | --- | --- |
@@ -174,8 +174,8 @@ Portable OpenCode examples: [`opencode.json.sample`](../samples/opencode.json.sa
 
 | Group | Intent | Tools |
 | --- | --- | ---: |
-| `core` | Workspace, symbol lookup, build, test, help | 16 (lite default) |
-| `files` | Disk read, search, patch, `get_code_skeleton` | 8 |
+| `core` | Workspace, symbol lookup, text search (`search_code`), build, test, help | 17 (lite default) |
+| `files` | Read and patch files, list directories, inspect code | 7 |
 | `navigation` | Type hierarchy, references from a known declaration, call graph | 3 |
 | `editing` | AST edits, code fixes, format, rename | 8 |
 | `decompile` | Third-party assemblies | 4 |
@@ -192,11 +192,11 @@ Portable OpenCode examples: [`opencode.json.sample`](../samples/opencode.json.sa
 
 MCP `tools/list` stays JSON + JSON Schema. Markdown is for JIT help and diagnostics.
 
-**Client compatibility:** do not assume the host refreshes tools after `tools/list_changed`. If a newly enabled tool is missing from the client's catalog, restart with `ROSLYN_MCP_TOOL_GROUPS=<group>` (and `ROSLYN_MCP_TOOL_PROFILE=lite`). A `2025-11-25` initialize session receives `tools/list_changed` when the set grows. A `2026-07-28` session receives it only after `subscriptions/listen` with `toolsListChanged`; the server accepts that revision through the MCP C# SDK. The minified UTF-8 `tools/list` measures **48,988 bytes for 55 full tools** and **21,341 bytes for 16 lite tools**.
+**Client compatibility:** do not assume the host refreshes tools after `tools/list_changed`. If a newly enabled tool is missing from the client's catalog, restart with `ROSLYN_MCP_TOOL_GROUPS=<group>` (and `ROSLYN_MCP_TOOL_PROFILE=lite`). A `2025-11-25` initialize session receives `tools/list_changed` when the set grows. A `2026-07-28` session receives it only after `subscriptions/listen` with `toolsListChanged`; the server accepts that revision through the MCP C# SDK. The minified UTF-8 `tools/list` measures **48,206 bytes for 55 full tools** and **22,223 bytes for 17 lite tools**.
 
-## Agent Initialization (How to force tool usage)
+## Agent initialization
 
-Even if the MCP is active, AI clients don't always load the tools into the current chat context. Put the **session policy** in the app repo so the agent actually uses Roslyn MCP.
+At startup the server sends short C# search instructions tailored to the registered tools. To include implementation and call graph tools in the first `lite` catalog, set `ROSLYN_MCP_TOOL_GROUPS=navigation`. Clients decide which instructions and tools reach the agent. Keep repository-specific rules in the application repo.
 
 **Canonical file:** [`AGENTS.md.sample`](../samples/AGENTS.md.sample) — copy into the **application** repository as `AGENTS.md` (or merge into `.cursor/rules`). It is policy only (when / MCP vs host / bans); per-tool parameters live in MCP tool Descriptions and in the [tool reference](tools.md).
 
@@ -212,7 +212,7 @@ Policy summary (full text in the sample):
 - `require-solution` and `direct-project-guidance` control [direct project loads and builds](#direct-project-loads-and-builds).
 - Missing `Compile` target on load → retry with `targetFramework` (inner TFM); not SDK mismatch
 - VS 2026 BuildHost / `XMakeElements` → not SDK mismatch; need MCP 1.0.35+ or a single SDK-style `.csproj`
-- C# identifiers → MCP first; plain text → host Grep; never shell `grep` / `dotnet build|test`
+- Use `find_symbol_definition` for declarations, `find_usages` for symbol uses and `search_code` for text. If a semantic query reports no workspace, call `load_workspace` and retry. Use MCP for builds and tests.
 - Saved `.cs` of already loaded files (v1.1.0+) sync into symbol search automatically; new or deleted `.cs` needs reload (v1.3.30); unsaved editor buffers are ignored; `reset_workspace` after build / generated `obj`
 - IDE: host edit/write; headless: MCP `apply_patch` / AST tools
 - Secrets: never paste PAT/passwords; app README must document run target / sample args

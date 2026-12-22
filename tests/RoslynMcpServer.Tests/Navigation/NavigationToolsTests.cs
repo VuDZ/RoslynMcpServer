@@ -83,6 +83,21 @@ public sealed class NavigationToolsTests
         Assert.Contains("provide `symbolName`", result, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Missing_file_in_loaded_workspace_does_not_prompt_another_load()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var missing = Path.ChangeExtension(fixture.SourcePath, ".missing.cs");
+
+        var references = await fixture.Tools.FindSymbolReferences(filePath: missing, line: 1, column: 1);
+        var calls = await fixture.Tools.GetCallGraph(missing, "Widget", "Run");
+
+        Assert.Contains(missing, references, StringComparison.Ordinal);
+        Assert.Contains(missing, calls, StringComparison.Ordinal);
+        Assert.DoesNotContain("load_workspace", references, StringComparison.Ordinal);
+        Assert.DoesNotContain("load_workspace", calls, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

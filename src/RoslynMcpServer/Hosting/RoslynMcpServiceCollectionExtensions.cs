@@ -44,7 +44,7 @@ public static class RoslynMcpServiceCollectionExtensions
         var builder = services
             .AddMcpServer(o =>
             {
-                o.ServerInstructions = McpToolHelpCatalog.ServerInstructions;
+                o.ServerInstructions = McpToolHelpCatalog.BuildServerInstructions(surface);
                 o.ToolCollection = toolCollection;
                 McpInboundProtocolLogger.Register(o);
                 UsageStatisticsFilters.Register(o);

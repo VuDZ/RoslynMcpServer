@@ -55,10 +55,12 @@ The solution contains the server, `RoslynMcpServer.Tests`, `RoslynMcpServer.Life
 The tool surface is catalog-driven at method granularity. Registration must not be duplicated in a parallel `WithTools<T>()` list.
 
 - `full` is the default and registers every public tool.
-- `lite` starts with the `core` group.
+- `lite` starts with the `core` group, including semantic declaration and usage search and disk text search (`search_code`).
 - Additional groups can be selected at startup with `ROSLYN_MCP_TOOL_GROUPS`.
 - `enable_tool_group` can append a group to the live process and emits one `tools/list_changed` notification for a real change.
 - Runtime disable is not supported.
+
+`McpToolHelpCatalog.BuildServerInstructions` uses the resolved startup surface. It names the `navigation` tools only when registered at startup. The instructions stay fixed for the session. `list_tool_groups` and `get_tool_help` report the current activation state.
 
 `McpRuntimeToolCollection` batches additions because `TryAdd` raises a change event per tool. It wraps the inserts in the SDK `DeferChangedEvents` scope so a group enablement raises one notification. An MCP SDK upgrade must still verify this class and its integration tests.
 
