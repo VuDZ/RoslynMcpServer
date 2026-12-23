@@ -35,7 +35,31 @@ public sealed class UtilityToolsSearchFilterTests : IDisposable
         Assert.Contains("Generated.cs:1 | marker", explicitRoot);
     }
 
+    [Fact]
+    public async Task Root_only_exclusions_preserve_nested_names_and_report_pruned_directories()
+    {
+        Write("Properties/Generated.cs");
+        Write("Feature/Properties/Model.cs");
+        Write("Feature/Services/Properties/Hidden.cs");
+        Write("obj/Generated.cs");
+
+        var rootOnly = await _tools.SearchCode("marker", _directory.FullName, excludeDirectories: "./PROPERTIES, Services");
+        var recursive = await _tools.SearchCode("marker", _directory.FullName, excludeDirectories: "Properties", countOnly: true);
+
+        Assert.Contains("Model.cs:1 | marker", rootOnly);
+        Assert.Contains("Scanned files: 1.", rootOnly);
+        Assert.Contains("Directories skipped by excludeDirectories: 2.", rootOnly);
+        Assert.Contains("Matching lines: 0.", recursive);
+        Assert.Contains("Directories skipped by excludeDirectories: 3.", recursive);
+        Assert.Contains("any depth", recursive);
+        Assert.Contains("./", recursive);
+    }
+
     [Theory]
+    [InlineData("./")]
+    [InlineData("./..")]
+    [InlineData("./*")]
+    [InlineData("./dir/child")]
     [InlineData("")]
     [InlineData("  ")]
     [InlineData("cache,,other")]

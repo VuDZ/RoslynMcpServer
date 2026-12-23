@@ -83,6 +83,53 @@ public sealed class ReferenceDeclarationGroupTests
     }
 
     [Fact]
+    public async Task Attribute_references_keep_bound_consumers_and_explain_unbound_applications()
+    {
+        MsBuildBootstrapper.Register();
+        var root = Directory.CreateTempSubdirectory("LinkedAttributes-").FullName;
+        var manager = SolutionManagerTestFactory.Create();
+        try
+        {
+            var solution = WriteAttributeProjects(root);
+            var load = await manager.LoadAndPrepareAsync(solution, false, CancellationToken.None);
+            Assert.NotNull(load.Solution);
+            var tools = new NavigationTools(manager, NullLogger<NavigationTools>.Instance);
+            var shared = Path.Combine(root, "Shared.cs");
+            var good = Path.Combine(root, "Good", "Caller.cs");
+            var broken = Path.Combine(root, "Broken", "Caller.cs");
+            var references = await tools.FindSymbolReferences("Demo.RegisterAttribute");
+            Assert.Contains("Found **1** declaration group(s), **2** location(s)", references);
+            Assert.Contains($"{Path.Combine(root, "Other", "Caller.cs")}:2:2", references);
+            Assert.Contains($"{good}:2:2", references);
+            Assert.DoesNotContain(broken, references);
+            Assert.Contains("System.Attribute", references);
+            Assert.Contains("get_diagnostics_for_file", references);
+            Assert.Contains("System.Attribute", await tools.FindUsages("RegisterAttribute"));
+            Assert.Contains("System.Attribute", await tools.FindSymbolReferences("RegisterAttribute", shared, 3));
+
+            var argument = await tools.FindSymbolReferences("Demo.Lifetime");
+            Assert.Contains($"{broken}:2:11", argument);
+            Assert.DoesNotContain("System.Attribute", argument);
+            Assert.Contains("Demo.RegisterAttribute..ctor", await tools.FindSymbolDefinition("Register", good, 2));
+            var definition = await tools.FindSymbolDefinition("Register", broken, 2);
+            var position = await tools.FindSymbolReferences(filePath: broken, line: 2, column: 2);
+            foreach (var result in new[] { definition, position })
+            {
+                Assert.Contains("NotAnAttributeType", result);
+                Assert.Contains("System.Attribute", result);
+                Assert.Contains("CS0012", result);
+                Assert.Contains("get_diagnostics_for_file", result);
+                Assert.DoesNotContain("..ctor", result);
+            }
+        }
+        finally
+        {
+            await manager.ClearWorkspaceAsync();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task A_project_linking_two_partials_joins_only_the_connected_declarations_regardless_of_order()
     {
         using var workspace = new AdhocWorkspace();
@@ -144,6 +191,59 @@ public sealed class ReferenceDeclarationGroupTests
         Assert.All(groups, group => Assert.Equal(2, group.Symbols.Count));
         Assert.Equal($"`Demo.Driver.Run` (declared in One, Two at {path}:2:7)", groups[0].Label);
         Assert.Equal($"`Demo.Driver.Run` (declared in One, Two at {path}:3:7)", groups[1].Label);
+    }
+
+    private static string WriteAttributeProjects(string root)
+    {
+        File.WriteAllText(Path.Combine(root, "Shared.cs"), """
+            namespace Demo;
+            public enum Lifetime { Shared }
+            public sealed class RegisterAttribute : System.Attribute
+            {
+                public RegisterAttribute(Lifetime value) { }
+            }
+            """);
+        var solution = Path.Combine(root, "Demo.slnx");
+        File.WriteAllText(solution, """
+            <Solution>
+              <Project Path="One/One.csproj" />
+              <Project Path="Two/Two.csproj" />
+              <Project Path="Good/Good.csproj" />
+              <Project Path="Other/Other.csproj" />
+              <Project Path="Broken/Broken.csproj" />
+            </Solution>
+            """);
+        WriteProject("One");
+        WriteProject("Two");
+        WriteProject("Good", "One");
+        WriteProject("Other", "Two");
+        WriteProject("Broken", "One", disableFramework: true);
+        return solution;
+
+        void WriteProject(string name, string? library = null, bool disableFramework = false)
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(root, name)).FullName;
+            var item = library is null
+                ? """<Compile Include="../Shared.cs" Link="Shared.cs" />"""
+                : $"""<ProjectReference Include="../{library}/{library}.csproj" />""";
+            File.WriteAllText(Path.Combine(directory, name + ".csproj"), $"""
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <DisableImplicitFrameworkReferences>{disableFramework}</DisableImplicitFrameworkReferences>
+                  </PropertyGroup>
+                  <ItemGroup>{item}</ItemGroup>
+                </Project>
+                """);
+            if (library is not null)
+            {
+                File.WriteAllText(Path.Combine(directory, "Caller.cs"), """
+                    using Demo;
+                    [Register(Lifetime.Shared)]
+                    class Caller { }
+                    """);
+            }
+        }
     }
 
     private static void WriteProjects(string root, bool linkDriver)

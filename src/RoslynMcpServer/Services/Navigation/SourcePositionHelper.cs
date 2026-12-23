@@ -327,9 +327,7 @@ internal static class SourcePositionHelper
             var message = $"No symbol found at line {position.Line}, column {position.Column} in `{document.FilePath}`.";
             if (position.IdentifierToken.IsKind(SyntaxKind.IdentifierToken))
             {
-                message += $" Roslyn could not uniquely bind `{position.IdentifierToken.Text}`. "
-                    + "Use `get_diagnostics_for_file` to check for ambiguous calls or missing references "
-                    + "(for example, CS0518 for missing predefined types). Use `search_code` for text matches.";
+                message += FormatBindingFailure(model, position.IdentifierToken, cancellationToken);
             }
 
             return (null, position, message + FormatProjectNote(document), false);
@@ -342,6 +340,39 @@ internal static class SourcePositionHelper
         NavigationListingHelper.FormatReferenceProjects(document, [document.Project]) is { } project
             ? $" Selected project: `{project}`."
             : string.Empty;
+
+    private static string FormatBindingFailure(SemanticModel model, SyntaxToken token, CancellationToken cancellationToken)
+    {
+        var message = $" Roslyn could not uniquely bind `{token.Text}`. ";
+        if (token.Parent is SimpleNameSyntax name)
+        {
+            var reason = model.GetSymbolInfo(name, cancellationToken).CandidateReason;
+            if (reason != CandidateReason.None)
+            {
+                message += $"Candidate reason: {reason}. ";
+            }
+
+            if (reason == CandidateReason.NotAnAttributeType)
+            {
+                message += "Check whether the type derives from System.Attribute and this project can resolve its base class. ";
+            }
+        }
+
+        // An attribute and its arguments can bind independently. Report errors on this token only.
+        var errors = model.GetDiagnostics(token.Span, cancellationToken)
+            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+            .Select(diagnostic => diagnostic.Id)
+            .Distinct()
+            .Take(5)
+            .ToArray();
+        if (errors.Length > 0)
+        {
+            message += $"Compiler errors at this identifier: {string.Join(", ", errors)}. ";
+        }
+
+        return message + "Use `get_diagnostics_for_file` to check for ambiguous calls or missing references "
+            + "and `search_code` for text matches.";
+    }
 
     private static SyntaxToken FindIdentifierTokenAt(SyntaxNode root, SourceText text, int absolutePosition)
     {

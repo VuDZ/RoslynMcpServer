@@ -171,7 +171,7 @@ public sealed class NavigationTools
             {
                 return ToolTelemetry.TraceAndReturn(
                     toolName,
-                    $"No usages found for `{trimmedName}`.{selection.ProjectNote}{Environment.NewLine}{ReferenceCoverageNote}");
+                    $"No usages found for `{trimmedName}`.{selection.ProjectNote}{Environment.NewLine}{CoverageNote([selection.Symbol], noUsages: true)}");
             }
 
             if (requestedSymbol is null)
@@ -206,9 +206,9 @@ public sealed class NavigationTools
                 sb.AppendLine(filter.Note);
             }
 
-            if (requestedSymbol is IMethodSymbol)
+            if (CoverageNote([requestedSymbol], noUsages: false) is { } note)
             {
-                sb.AppendLine(ReferenceCoverageNote);
+                sb.AppendLine(note);
             }
 
             sb.AppendLine();
@@ -701,6 +701,35 @@ public sealed class NavigationTools
         + "Check the caller with `get_diagnostics_for_file` for missing references (e.g. CS0518) "
         + "and use `search_code` to locate possible calls.";
 
+    private static string? CoverageNote(IReadOnlyList<ISymbol> symbols, bool noUsages)
+    {
+        if (symbols.Any(IsAttribute))
+        {
+            // SymbolFinder may return no candidate for a missing attribute base even when arguments bind.
+            return "Roslyn can omit attribute applications when the caller cannot resolve System.Attribute, "
+                + "even if the arguments bind. Check the attribute name with `get_diagnostics_for_file` "
+                + "(CS0012, CS0518) and use `search_code` to locate possible applications.";
+        }
+
+        return noUsages || symbols.Any(symbol => symbol is IMethodSymbol) ? ReferenceCoverageNote : null;
+    }
+
+    private static bool IsAttribute(ISymbol symbol)
+    {
+        var type = symbol is IMethodSymbol { MethodKind: MethodKind.Constructor }
+            ? symbol.ContainingType
+            : symbol as INamedTypeSymbol;
+        for (var current = type?.BaseType; current is not null; current = current.BaseType)
+        {
+            if (current.Name == nameof(Attribute) && current.ToDisplayString() == "System.Attribute")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private async Task<string> FindReferencesByNameAsync(
         string toolName,
         string trimmedName,
@@ -803,9 +832,9 @@ public sealed class NavigationTools
 
         sb.AppendLine();
 
-        if (totalLocations == 0 || symbols.Any(symbol => symbol is IMethodSymbol))
+        if (CoverageNote(symbols, totalLocations == 0) is { } note)
         {
-            sb.AppendLine(ReferenceCoverageNote);
+            sb.AppendLine(note);
             sb.AppendLine();
         }
 

@@ -26,6 +26,8 @@ internal sealed class ManagedCodeSearch
     internal int DirectoryEnumerationErrors => _directoryEnumerationErrors;
     internal bool TimedOut => _timedOut;
     internal bool CountOnly => _session.CountOnly;
+    internal int? SkippedDirectories => _session.ExtraExclusions is null ? null : _session.SkippedDirectories;
+    internal int ExcludedLinkedFiles => _session.ExcludedLinkedFiles;
     internal long MatchingLines => CountOnly ? Interlocked.Read(ref _countedLines) : Matches.Count;
     internal bool LimitReached => Matches.Count >= _maxResults;
     internal bool HasFailures => TimedOut || FileReadErrors > 0 || DirectoryEnumerationErrors > 0;
@@ -252,7 +254,7 @@ internal sealed class ManagedCodeSearch
 
             if (entry.IsDirectory)
             {
-                if (_session.ShouldVisitDirectory(entry.Path))
+                if (_session.ShouldVisitDirectory(directory, entry.Path))
                 {
                     yield return entry;
                 }

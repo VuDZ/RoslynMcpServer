@@ -150,6 +150,8 @@ public sealed class McpToolHelpTests
         Assert.Contains("`pattern`", help, StringComparison.Ordinal);
         Assert.Contains("`directoryPath`", help, StringComparison.Ordinal);
         Assert.Contains("`excludeDirectories`", help, StringComparison.Ordinal);
+        Assert.Contains("any depth", help, StringComparison.Ordinal);
+        Assert.Contains("./Properties", help, StringComparison.Ordinal);
         Assert.Contains("`respectGitIgnore`", help, StringComparison.Ordinal);
         Assert.Contains("Git on PATH", help, StringComparison.Ordinal);
         Assert.Contains("Kind: read", help, StringComparison.Ordinal);

@@ -129,7 +129,11 @@ public sealed class UtilityToolsLinkedSourceTests : IDisposable
     [Fact]
     public async Task Extra_directory_names_apply_to_external_link_ancestors()
     {
+        var rootOnly = await _tools.SearchCode("disk marker", excludeDirectories: "./repo-shared");
         var report = await _tools.SearchCode("disk marker", excludeDirectories: "repo-shared");
+
+        Assert.Contains("Linked.CS:1 | disk marker", rootOnly);
+        Assert.Contains("External linked files excluded: 1.", report);
 
         Assert.Contains("Scanned files: 1.", report);
         Assert.Contains("Local.cs:1 | disk marker", report);

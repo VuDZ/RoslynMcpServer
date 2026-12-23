@@ -51,6 +51,28 @@ public sealed class ManagedCodeSearchTests
     }
 
     [Fact]
+    public async Task Root_only_exclusions_prune_each_root_without_enumerating_the_skipped_trees()
+    {
+        var session = new CodeSearchSession(["first", "second"], new HashSet<string>(), (true, []), 0, TimeProvider.System)
+        {
+            ExtraExclusions = new HashSet<string> { "./Properties" }
+        };
+        var scan = new ManagedCodeSearch(
+            NullLogger.Instance,
+            session,
+            10,
+            _ => true,
+            directory => directory is "first" or "second"
+                ? [Child(Path.Combine(directory, "Properties"))]
+                : throw new InvalidOperationException($"Unexpected directory {directory}."));
+
+        await scan.ScanAsync(CancellationToken.None);
+
+        Assert.Equal(2, scan.DirectoriesVisited);
+        Assert.Equal(2, scan.SkippedDirectories);
+    }
+
+    [Fact]
     public async Task Hidden_and_system_entries_and_an_explicitly_named_excluded_root_are_searched()
     {
         var directory = Directory.CreateTempSubdirectory("SearchTree-");

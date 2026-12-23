@@ -123,7 +123,7 @@ public static class McpToolHelpCatalog
             {
                 Prerequisites = "Requires load_workspace.",
                 Workflow = "Omit filePath for solution-wide name/FQN search (case-insensitive). Pass filePath without line to select the single declaration in that file (case-sensitive). For a position, pass filePath+line with either a 1-based column or a symbolName matching exactly one identifier on that line. For linked files, pass project (exact name or project file path) to select a binding when contexts differ. Optional maxResults/preview/overflowCursor. Optional directOnly (default false) with filePath filters class virtual/abstract/override calls to direct receivers.",
-                Pitfalls = "File without line: several declarations → error listing FQN and identifier line:column (no silent first). directOnly: true without filePath is an error. FQN miss lists candidates and does not fall back to simple name. Overloads on one type share a group. Separate source types with the same FQN have distinct groups. Linked references share one row per source span within each group. Unbound calls can be missing. Check get_diagnostics_for_file on the caller and compare search_code. Over maxResults: pass overflowCursor for the next chunk.",
+                Pitfalls = "File without line: several declarations → error listing FQN and identifier line:column (no silent first). directOnly: true without filePath is an error. FQN miss lists candidates and does not fall back to simple name. Overloads on one type share a group. Separate source types with the same FQN have distinct groups. Linked references share one row per source span within each group. Unbound calls or attributes can be missing even if their arguments bind. Check get_diagnostics_for_file on the caller and compare search_code. Over maxResults: pass overflowCursor for the next chunk.",
                 RelatedTools = ["find_usages", "find_symbol_definition"],
             },
             ["find_implementations"] = new()
@@ -194,8 +194,8 @@ public static class McpToolHelpCatalog
                 Workflow = "Omit directoryPath to search the workspace roots and linked sources. Supply a directory to restrict the search. "
                     + "The managed walk ignores case unless caseSensitive=true. A capped listing (at most 500 lines) gives a lower bound. Set countOnly=true to count matching lines beyond the cap without listing them. "
                     + "Use cs, .cs or *.cs in extension lists, or * alone for all files. "
-                    + "Use excludeDirectories to add comma-separated, case-insensitive child names to bin, obj, .git and .vs. "
-                    + "A root is entered even if its own name matches. Linked sources are checked against all ancestor names. "
+                    + "Use excludeDirectories for comma-separated, case-insensitive names. Properties skips that name at any depth, ./Properties only directly under each root. The skipped directory count excludes built-in and Git filters. "
+                    + "The walk always enters the root and skips bin, obj, .git and .vs below it. Only plain names apply to external linked source ancestors. "
                     + "Set respectGitIgnore=true to run Git in each worktree. Nested rules and negations apply to untracked files. "
                     + "Tracked files still qualify. Git rules apply even inside an explicit root and to linked files.",
                 Pitfalls = "Use find_symbol_definition for declarations. Git filtering requires Git on PATH and a worktree for each input. "

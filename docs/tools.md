@@ -190,6 +190,8 @@ Each compiler diagnostic includes severity, **line**, **column**, an ID such as 
 - `project: string? = null` — Select a project containing `filePath` by exact name or project file path. For a linked file, an unqualified position lookup checks the project contexts. If the position binds to different symbols, select one of the reported projects.
 
 **Behavior:** File without line covers class/struct/record/interface/enum/method/ctor/dtor/property/event/field (not operator/indexer/local function). Several matches → error listing FQN and identifier `line:column` (no silent first). Locations beyond `maxResults` are stored in-process behind a cursor (not silent drop; not a host `%Temp%` path). Unknown/expired cursor → human error. The server applies `directOnly` before grouping linked references by physical file and span within each group. Paging follows grouping. Overloads on one type share a group. Separate source types with the same fully qualified name have distinct groups. A linked call can appear in both when it binds differently across projects. Roslyn can miss unbound calls, including extension methods on unresolved types. Use `search_code` to locate a possible call. Pass its file and `line` to `get_diagnostics_for_file` to check compiler errors and conditional compilation. A line inside an inactive `#if` branch can match text without contributing a semantic reference.
+
+For `[Register(Lifetime.Shared)]`, Roslyn can bind `Lifetime` while the caller lacks a reference needed for `System.Attribute`. The reference list includes only bound applications. Check the position of `Register` with `find_symbol_definition` or `find_symbol_references`. Failed lookups show Roslyn's candidate reason when available and up to five distinct compiler error codes at the identifier. For example, `NotAnAttributeType` with `CS0012` warrants checking the project's framework references.
 </details>
 
 <details>
@@ -589,12 +591,14 @@ Checkout discovery and status share a 180s deadline, with up to 3s for cleanup. 
 - `maxScanSeconds: int = 20`
 - `useRipgrep: bool = false` — when true, runs `rg` only (no managed-walk fallback). Missing `rg` is an error only with this flag.
 - `ripgrepPath: string? = null` — full path to `rg`/`rg.exe`; used only with `useRipgrep=true` (else ignored). Omit to use `RoslynMcp.jsonc` `ripgrep-path` or PATH.
-- `excludeDirectories: string? = null` adds comma-separated directory names for this managed search, for example `"artifacts,vendor"`. Empty entries, paths, `.`, `..` and wildcard patterns are invalid.
+- `excludeDirectories: string? = null` accepts comma-separated names for managed search. `"Properties"` matches at any depth. `"./Properties"` skips only a direct child of each search root, preserving `Feature/Properties`. You can mix forms, for example `"./Properties,vendor"`. Empty entries, `.`, `..`, other paths and wildcards are invalid.
 - `respectGitIgnore: bool = false` asks Git to filter the managed search. Both options are incompatible with `useRipgrep: true`. Ripgrep uses its own ignore and hidden-file rules.
 
 Without `directoryPath`, search covers the solution directory, external project directories and linked sources beyond those roots. An explicit directory restricts the scan to that tree. With no workspace or explicit directory, the process working directory is the root.
 
-The managed walk skips child directories named `bin`, `obj`, `.git`, `.vs` or any extra name in `excludeDirectories`. Comparison is case-insensitive and uses the whole name. A search root itself is entered even when its name matches. Linked sources are checked against every ancestor directory and searched individually, without their neighbors.
+The managed walk always enters the root. It skips `bin`, `obj`, `.git` and `.vs` at any depth. Directory names are compared in full, ignoring case. With `excludeDirectories`, the report counts directories the filter skipped during traversal, excluding built-in and Git exclusions. The walk never enters those directories to count files. A capped or timed-out scan counts only directories encountered so far.
+
+External linked sources are checked individually against plain ancestor names. A `./Name` rule applies only inside search roots. The report counts external linked files excluded by name separately, once per physical path before Git filtering.
 
 With `respectGitIgnore: true`, the server runs `git ls-files -z --cached --others --exclude-standard` in batches by worktree. It searches tracked files and untracked files allowed by Git. Git applies ancestor and nested `.gitignore` files, negations, repository excludes and global excludes, including for an explicit root. Tracked files remain eligible even inside an ignored directory. Extension and directory-name filters still apply. The walk skips subtrees without eligible files.
 

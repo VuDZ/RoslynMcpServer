@@ -1,5 +1,7 @@
 # Field feedback, December 2026
 
+[Follow-up on 1.7.6](verification-176.md) — Accepted locally on 2026-12-23. RF-063 covers directory exclusion scope and counts. RF-064 covers attribute binding diagnostics. [Validation](verification-176.md#local-validation)
+
 [Linked contexts and compilation health](linked-contexts-176/README.md) — Accepted locally on 2026-12-17. Navigation and compiler diagnostics by project, reference identity and compilation health for 1.7.6. [Validation](linked-contexts-176/validation.md)
 
 [Verification of 1.7.5](verification-175/README.md) — Accepted locally on 2026-12-17. Seven fixes and enhancements cover hierarchies, search counts and coverage, conditional compilation, project inputs, skeletons and log readers. [Field findings](verification-175/field-findings.md) · [Validation](verification-175/validation.md)

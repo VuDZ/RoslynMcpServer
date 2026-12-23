@@ -504,7 +504,7 @@ public sealed class UtilityTools
         [Description("Scan timeout in seconds. 0 disables.")] int maxScanSeconds = 20,
         [Description("Run rg only, without managed fallback.")] bool useRipgrep = false,
         [Description("Full rg path for useRipgrep. Defaults to jsonc ripgrep-path or PATH.")] string? ripgrepPath = null,
-        [Description("Managed only. Extra directory names, comma-separated, case-insensitive.")] string? excludeDirectories = null,
+        [Description("Managed, case-insensitive CSV. Name at any depth, ./Name at roots only.")] string? excludeDirectories = null,
         [Description("Managed only. Run Git to skip ignored untracked files. Requires a worktree.")] bool respectGitIgnore = false,
         [Description("Count matching lines without rows or a maxResults cap.")] bool countOnly = false,
         CancellationToken cancellationToken = default)
@@ -544,7 +544,7 @@ public sealed class UtilityTools
             {
                 return ToolTelemetry.TraceFailureAndReturn(
                     nameof(SearchCode),
-                    "Error: Invalid `excludeDirectories`. Provide comma-separated directory names without paths or masks.");
+                    "Error: Invalid `excludeDirectories`. Use comma-separated names at any depth or ./Name for direct children of each root.");
             }
 
             var solution = string.IsNullOrWhiteSpace(directoryPath) ? _solutionManager.GetCurrentSolution() : null;
@@ -564,11 +564,14 @@ public sealed class UtilityTools
 
             session = new CodeSearchSession(
                 candidateRoots,
-                exclusions,
+                ExcludedDirectories,
                 extensionFilter,
                 maxScanSeconds,
                 SearchClock,
-                countOnly);
+                countOnly)
+            {
+                ExtraExclusions = exclusions
+            };
             var existingRoots = new List<string>(candidateRoots.Count);
             foreach (var root in candidateRoots)
             {
@@ -724,6 +727,16 @@ public sealed class UtilityTools
             noEligibleFiles: scan.FilesScanned == 0));
 
         result.AppendLine(matchMode);
+        if (scan.SkippedDirectories is int skipped)
+        {
+            result.AppendLine($"Directories skipped by excludeDirectories: {skipped}. "
+                + "Plain names match at any depth. Use ./Name for direct children of each root.");
+            if (scan.ExcludedLinkedFiles > 0)
+            {
+                result.AppendLine($"External linked files excluded: {scan.ExcludedLinkedFiles}.");
+            }
+        }
+
         result.AppendLine($"Scanned files: {scan.FilesScanned}.");
         result.AppendLine();
         foreach (var match in scan.Matches)
@@ -1061,26 +1074,28 @@ public sealed class UtilityTools
         return string.Join("; ", roots.Select(static root => $"`{root}`"));
     }
 
-    private static bool TryParseExcludedDirectories(string? names, out IReadOnlySet<string> exclusions)
+    private static bool TryParseExcludedDirectories(string? names, out IReadOnlySet<string>? exclusions)
     {
-        exclusions = ExcludedDirectories;
+        exclusions = null;
         if (names is null)
         {
             return true;
         }
 
-        var combined = new HashSet<string>(ExcludedDirectories, ExcludedDirectories.Comparer);
-        foreach (var name in names.Split(',', StringSplitOptions.TrimEntries))
+        var entries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in names.Split(',', StringSplitOptions.TrimEntries))
         {
-            if (name is "" or "." or ".." || name.AsSpan().ContainsAny("*?[]{}\\/\"<>|:") || name.Any(char.IsControl))
+            var name = entry.StartsWith("./", StringComparison.Ordinal) ? entry[2..] : entry;
+            if (string.IsNullOrWhiteSpace(name) || name is "." or ".."
+                || name.AsSpan().ContainsAny("*?[]{}\\/\"<>|:") || name.Any(char.IsControl))
             {
                 return false;
             }
 
-            combined.Add(name);
+            entries.Add(entry);
         }
 
-        exclusions = combined;
+        exclusions = entries;
         return true;
     }
 
