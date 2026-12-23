@@ -163,7 +163,8 @@ public sealed class WorkspaceTools
                 _solutionManager.LoadedConfiguration,
                 _solutionManager.LoadedPlatform,
                 _solutionManager.LoadedTargetFramework,
-                _solutionManager.LoadedBuildArgs));
+                _solutionManager.LoadedBuildArgs,
+                cancellationToken));
         sb.AppendLine();
         if (semanticUnavailable)
         {

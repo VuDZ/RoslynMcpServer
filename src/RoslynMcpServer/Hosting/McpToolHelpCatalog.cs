@@ -6,6 +6,10 @@ namespace RoslynMcpServer.Hosting;
 /// </summary>
 public static class McpToolHelpCatalog
 {
+    private const string LogPageHelp =
+        " Filtering precedes the tail. For older text, repeat the same file and filter with logCursor. "
+        + "Pages contain up to 65,536 UTF-16 code units plus a continuation notice. Restart after log rotation.";
+
     private const string TestRouteHelp =
         " A project in the loaded solution inherits SolutionDir and its mapped configuration and platform. "
         + "With binariesPath, pass the directory containing AssemblyName.dll and select a .csproj in the loaded .sln/.slnx. "
@@ -77,7 +81,7 @@ public static class McpToolHelpCatalog
             ["load_workspace"] = new()
             {
                 Prerequisites = "workspacePath must be a .sln, .slnx, or .csproj file. For a solution filter, load the backing .sln or .slnx named in solution.path. A direct .csproj requires require-solution=false in RoslynMcp.jsonc (the default).",
-                Workflow = "Call this before C# analysis unless RoslynMcp.jsonc already set workspace-path (first semantic tool loads that path and waits; it does not cancel an in-progress load). Compares only arguments you passed: omitted configuration/platform/targetFramework/buildArgs do not clear already-loaded values. Passing a different configuration reloads with that configuration and keeps platform/TFM you did not mention. Prefer a solution file for multi-config repos. Pass targetFramework when the project uses TargetFrameworks. run_dotnet_build and run_dotnet_test inherit configuration/platform when omitted. Optional buildArgs is a session suffix for later `dotnet build` (probe and pre-test build). On a large .sln pass briefOutput=true to collapse MSBuild/NuGet warnings; diagnostic lists on failed loads are bounded even with briefOutput=false. logProjectOutputDiagnostics=true logs per-project OutputFilePath/GeneratedFilesOutputDirectory and AnalyzerReference existence/timestamp to the MCP log — use when an analyzer/generator project is not producing generated sources under a Directory.Build.props that overrides OutputPath. shadowCopyInSolutionAnalyzers=true fixes that case: rewrites a provenance-confirmed AnalyzerReference to a shadow copy of the referenced project's own resolved output (requires that project already built once). Activation is session-sticky: cached false/omitted preserves an active overlay; reset_workspace or another load key clears it. Not a RoslynMcp.jsonc key.",
+                Workflow = "Call this before C# analysis unless RoslynMcp.jsonc already set workspace-path (first semantic tool loads that path and waits; it does not cancel an in-progress load). Compares only arguments you passed: omitted configuration/platform/targetFramework/buildArgs do not clear already-loaded values. Passing a different configuration reloads with that configuration and keeps platform/TFM you did not mention. Prefer a solution file for multi-config repos. Pass targetFramework when the project uses TargetFrameworks. run_dotnet_build and run_dotnet_test inherit configuration/platform when omitted. Optional buildArgs is a session suffix for later `dotnet build` (probe and pre-test build). Missing core types in C# metadata references can hide semantic results. Inspect the affected project with get_project_graph and includeCompilationHealth=true. On a large .sln pass briefOutput=true to collapse MSBuild/NuGet warnings; diagnostic lists on failed loads are bounded even with briefOutput=false. logProjectOutputDiagnostics=true logs per-project OutputFilePath/GeneratedFilesOutputDirectory and AnalyzerReference existence/timestamp to the MCP log — use when an analyzer/generator project is not producing generated sources under a Directory.Build.props that overrides OutputPath. shadowCopyInSolutionAnalyzers=true fixes that case: rewrites a provenance-confirmed AnalyzerReference to a shadow copy of the referenced project's own resolved output (requires that project already built once). Activation is session-sticky: cached false/omitted preserves an active overlay; reset_workspace or another load key clears it. Not a RoslynMcp.jsonc key.",
                 Pitfalls = "Host abort mid-load is a client timeout, not an MSBuild failure. Restore/design-time warnings do not fail load; NU/MSB/NETSDK errors do. A changed .csproj/.sln does not auto-reopen MSBuild — call again or reset_workspace. Unsaved editor buffers are ignored. logProjectOutputDiagnostics output goes only to the server log (tail_tool_log / read_log_tail), not to this tool's return value. shadowCopyInSolutionAnalyzers requires complete load-session provenance; filename similarity is not evidence, and the tool does not build analyzers itself. Without ROSLYN_MCP_WORKSPACE, cwd is often the user profile so RoslynMcp.jsonc may be read from the wrong place.",
                 RelatedTools = ["reset_workspace", "run_dotnet_build", "run_dotnet_test", "get_mcp_server_info"],
             },
@@ -410,12 +414,12 @@ public static class McpToolHelpCatalog
             },
             ["read_log_tail"] = new()
             {
-                Workflow = "Omit filePath to read the latest MCP server log. Same default as tail_tool_log.",
+                Workflow = "Omit filePath to read the latest MCP server log. Same default as tail_tool_log." + LogPageHelp,
                 RelatedTools = ["tail_tool_log"],
             },
             ["tail_tool_log"] = new()
             {
-                Workflow = "Shortcut for the latest logs/mcp-*.log file.",
+                Workflow = "Shortcut for the latest logs/mcp-*.log file." + LogPageHelp,
                 RelatedTools = ["read_log_tail"],
             },
             ["manage_agent_scratchpad"] = new()

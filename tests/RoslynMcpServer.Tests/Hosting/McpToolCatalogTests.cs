@@ -528,7 +528,7 @@ public sealed class McpToolCatalogTests(ITestOutputHelper output)
         output.WriteLine($"lite+runtime={liteRuntime.Count}/{liteRuntime.Utf8Bytes}");
         output.WriteLine($"lite+operations={liteOperations.Count}/{liteOperations.Utf8Bytes}");
 
-        AssertRecorded("full", 55, 48206, full);
+        AssertRecorded("full", 55, 48434, full);
         AssertRecorded("lite", 17, 22223, lite);
         AssertRecorded("lite+files", 24, 26108, liteFiles);
         AssertRecorded("lite+editing", 25, 27493, liteEditing);
@@ -536,7 +536,7 @@ public sealed class McpToolCatalogTests(ITestOutputHelper output)
         AssertRecorded("lite+nuget", 23, 25602, liteNuget);
         AssertRecorded("lite+project", 20, 24340, liteProject);
         AssertRecorded("lite+runtime", 20, 24961, liteRuntime);
-        AssertRecorded("lite+operations", 21, 24025, liteOperations);
+        AssertRecorded("lite+operations", 21, 24253, liteOperations);
 
         var enabled = MeasureSurface(
             new McpToolProfileOptions { Profile = "lite" },

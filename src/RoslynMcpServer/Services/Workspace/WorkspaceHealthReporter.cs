@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using RoslynMcpServer.Diagnostics;
 using RoslynMcpServer.Hosting;
 
@@ -15,7 +16,8 @@ public static class WorkspaceHealthReporter
         string? configuration = null,
         string? platform = null,
         string? targetFramework = null,
-        string? buildArgs = null)
+        string? buildArgs = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(activation);
         var fullPath = Path.GetFullPath(workspacePath);
@@ -40,6 +42,7 @@ public static class WorkspaceHealthReporter
         sb.AppendLine($"- **Requested SDK (global.json):** {(requestedSdk ?? "(none)")}");
         sb.AppendLine($"- **Process-wide MSBuild directory:** {(registeredMsBuild ?? "(not registered)")}");
         sb.AppendLine($"- **Restore assets:** {DescribeRestoreAssets(solution)}");
+        AppendReferenceWarnings(sb, solution, cancellationToken);
         sb.AppendLine($"- **Tool profile:** `{activation.Profile}`");
         sb.AppendLine($"- **Startup tool groups:** {activation.FormatStartupGroupsMarkdown()}");
         sb.AppendLine($"- **Dynamic tool groups:** {activation.FormatDynamicGroupsMarkdown()}");
@@ -49,6 +52,69 @@ public static class WorkspaceHealthReporter
             "> **Workflow:** Use `find_symbol_definition` for declarations, `find_usages` for symbol uses "
             + "and `search_code` for text. Build with `run_dotnet_build` and test with `run_dotnet_test`.");
         return sb.ToString().TrimEnd();
+    }
+
+    private static void AppendReferenceWarnings(StringBuilder sb, Solution solution, CancellationToken cancellationToken)
+    {
+        const int ExampleLimit = 5;
+        var examples = new List<string>();
+        var affected = 0;
+        var empty = 0;
+        foreach (var project in solution.Projects)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (project.Language != LanguageNames.CSharp)
+            {
+                continue;
+            }
+
+            var references = project.MetadataReferences;
+            var missing = MissingFromReferences(references);
+            if (missing.Count == 0)
+            {
+                continue;
+            }
+
+            affected++;
+            if (references.Count == 0)
+            {
+                empty++;
+            }
+
+            if (examples.Count < ExampleLimit)
+            {
+                var reason = references.Count == 0 ? "zero metadata references, " : "";
+                examples.Add($"  - `{project.Name}` — {reason}missing {string.Join(", ", missing)}");
+            }
+        }
+
+        if (affected == 0)
+        {
+            return;
+        }
+
+        sb.AppendLine($"- **Warning:** Missing core types in C# metadata references. Affected projects: {affected}. "
+            + $"Projects with zero metadata references: {empty}. Semantic navigation and reference counts may be incomplete.");
+        foreach (var example in examples)
+        {
+            sb.AppendLine(example);
+        }
+
+        if (affected > examples.Count)
+        {
+            sb.AppendLine($"  - Other affected projects: {affected - examples.Count}.");
+        }
+
+        sb.AppendLine("  Check targeting packs and restored dependencies. Inspect an affected project with "
+            + "`get_project_graph`, `includeMetadataReferences=true` and `includeCompilationHealth=true`.");
+    }
+
+    private static IReadOnlyList<string> MissingFromReferences(IReadOnlyList<MetadataReference> references)
+    {
+        // RF-064 / RF-057: missing core types in one library can hide references in its consumers. See docs/tools.md#workspace--roslyn.
+        // Probe metadata only. Requesting every project compilation here would also run source generators.
+        var probe = CSharpCompilation.Create("ReferenceCheck", references: references);
+        return CompilationHealthReport.MissingCoreTypes(probe);
     }
 
     private static string DescribeRestoreAssets(Solution solution)

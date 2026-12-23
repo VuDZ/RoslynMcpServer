@@ -31,7 +31,11 @@ internal static class CompilationHealthReport
         var unresolved = groups.Where(g => IsReferenceDiagnostic(g.Key.Id)).Sum(g => g.Value.Count);
         sb.AppendLine($"Missing predefined type diagnostics: {predefined}.");
         sb.AppendLine($"Unresolved type or reference diagnostics: {unresolved}.");
-        AppendMissingCoreTypes(sb, compilation);
+        foreach (var type in MissingCoreTypes(compilation))
+        {
+            sb.AppendLine($"Missing core type: {type}.");
+        }
+
         if (predefined > 0 || unresolved > 0)
         {
             sb.AppendLine("Check the selected target framework and loaded references with `includeMetadataReferences=true`.");
@@ -54,6 +58,30 @@ internal static class CompilationHealthReport
         }
 
         return sb.ToString().TrimEnd();
+    }
+
+    internal static IReadOnlyList<string> MissingCoreTypes(Compilation compilation)
+    {
+        // A single CS0518 example can hide other missing types, including Boolean at a call site.
+        // See docs/field-feedback-2026-12/verification-175/field-findings.md.
+        ReadOnlySpan<SpecialType> types =
+        [
+            SpecialType.System_Object,
+            SpecialType.System_Boolean,
+            SpecialType.System_Int32,
+            SpecialType.System_String,
+            SpecialType.System_Void
+        ];
+        var missing = new List<string>();
+        foreach (var type in types)
+        {
+            if (compilation.GetSpecialType(type).TypeKind == TypeKind.Error)
+            {
+                missing.Add(type.ToString().Replace('_', '.'));
+            }
+        }
+
+        return missing;
     }
 
     private static Dictionary<(string Id, DiagnosticSeverity Severity), (int Count, Diagnostic Example)> GroupDiagnostics(
@@ -83,27 +111,6 @@ internal static class CompilationHealthReport
     private static bool IsReferenceDiagnostic(string id) =>
         id is "CS0006" or "CS0009" or "CS0012" or "CS0234" or "CS0246" or "CS0400"
             or "CS1068" or "CS1069" or "CS1070" or "CS1705" or "CS7068" or "CS7069";
-
-    private static void AppendMissingCoreTypes(StringBuilder sb, Compilation compilation)
-    {
-        // A single CS0518 example can hide other missing types, including Boolean at a call site.
-        // See docs/field-feedback-2026-12/verification-175/field-findings.md.
-        ReadOnlySpan<SpecialType> types =
-        [
-            SpecialType.System_Object,
-            SpecialType.System_Boolean,
-            SpecialType.System_Int32,
-            SpecialType.System_String,
-            SpecialType.System_Void
-        ];
-        foreach (var type in types)
-        {
-            if (compilation.GetSpecialType(type).TypeKind == TypeKind.Error)
-            {
-                sb.AppendLine($"Missing core type: {type.ToString().Replace('_', '.')}.");
-            }
-        }
-    }
 
     private static string FormatExample(Diagnostic diagnostic)
     {

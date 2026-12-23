@@ -42,6 +42,8 @@
 - `logProjectOutputDiagnostics: bool = false` — диагностически пишет в MCP-лог resolved output и состояние `AnalyzerReference`; в ответ tool эти данные не попадают. Используйте для in-solution analyzer/generator проектов, если `Directory.Build.props` переопределяет `OutputPath`.
 - `shadowCopyInSolutionAnalyzers: bool = false` — заменяет только те `AnalyzerReference`, которые complete provenance snapshot текущей load-сессии exact-join-ит к одному загруженному in-solution проекту. Filename/`AssemblyName` не считаются evidence; external same-name, unconfirmed и ambiguous ссылки сохраняются без изменения. Недоступный original path — skip (U-ARB-01; `access_failure`; не missing; не rewrite); см. [решение](archive/analyzer-shadow-copy-improvements/v2/u-arb-01-inaccessible-skip.md). Rewrite/fail-closed остаются альтернативами, если полевые репозитории потребуют смены. Missing/Failed/Incomplete или чужой session capture не публикует semantic snapshot (MSBuild graph при этом может открыться); cached `true` переиспользует этот capture — нужны `reset_workspace` и повторный `load_workspace`. Неуспешный opt-in остаётся fail-closed после edit/flush/reconciliation: raw workspace может хранить original refs для persistence, но не публикует и не исполняет их. Активация session-sticky: после включения same-key cached `false`/omitted сохраняет активный overlay без preparation/refresh. Analyzer-проект должен быть предварительно собран. Поколения адресуются по содержимому и повторно применяются при edit без копирования analyzer-файлов. После пересборки генератора с той же assembly identity нужен **новый процесс MCP** (`reset_workspace` не выгружает CLR). Приватные helper DLL отклоняются (main-only). Краткая сводка возвращается в ответе, детали доступны через `tail_tool_log` / `read_log_tail`.
 
+Даже при `briefOutput=true` раздел Workspace health предупреждает о C#-проектах без ссылок на сборки или без базовых типов в этих ссылках. Он показывает до пяти примеров. В таком решении поиск использований может пропускать результаты. Проверьте установленные targeting packs и восстановите зависимости штатным способом для репозитория. Чтобы проверить конкретный проект, вызовите `get_project_graph` с `includeMetadataReferences=true` и `includeCompilationHealth=true`.
+
 **Активация и побочные эффекты analyzer shadow copy:** флаг opt-in; MCP-клиент и агент автоматически его не включают. Для репозитория с in-solution analyzer/generator и custom `OutputPath` добавьте условное правило в его `AGENTS.md`. При включении versioned DLL/PDB копируются в `v2-main-only/` под OS temp; overlay повторно применяется после обновлений документов. Активация session-sticky: cached `false`/omitted сохраняет уже активный overlay и не обновляет analyzer-файлы; отключение — `reset_workspace`, затем load без флага. Старые поколения (включая timestamp-каталоги) автоматически не очищаются; reset их не удаляет. Реальные `.csproj` и build output не изменяются; на поддержанных overlay-путях MCP-процесс блокирует shadow copy, а не real output. Path resolution и anti-lock независимы. `find_symbol_definition` по имени generated-типа — ограничение Roslyn, не отказ overlay.
 
 **Atomic anti-lock boundary (U-ARB-04):** physical load/cache lookup, opt-in prepare, execution gate и публикация итогового snapshot выполняются как одна сериализованная manager-операция. Production semantic readers ждут эту boundary (`GetPublishedSolutionAsync` / `FindDocumentAsync`) и не компилируют промежуточные raw analyzer references. `GetCurrentSolution()` возвращает только опубликованный snapshot. Если opt-in вошёл первым, конкурентный semantic получает shadow overlay; prepare failure/cancellation новой сессии публикует только fail-closed snapshot и позже не возвращает confirmed real refs. Semantic, завершённый до более позднего enable, остаётся честной no-overlay операцией и может привести identity gate к restart-required. См. [evidence](archive/analyzer-shadow-copy-improvements/v2/u-arb-04-load-boundary-evidence.md), [решение](archive/analyzer-shadow-copy-improvements/v2/u-arb-04-decision.md) и [спецификацию реализации](archive/analyzer-shadow-copy-improvements/v2/u-arb-04-atomic-load-prepare.md).
@@ -616,6 +618,9 @@ Git определяет checkout по переданному файлу или 
 - `filePath: string? = null` — не указывайте, чтобы читать последний лог MCP (`logs/mcp-*.log`, как `tail_tool_log`).
 - `lastNLines: int = 200`
 - `filterKeyword: string? = null` — например `Failure`, `ERR`, `NU1903`.
+- `logCursor: string? = null` — значение из предыдущего ответа для чтения более раннего текста.
+
+Оба инструмента выбирают последние `lastNLines` совпадений без учёта регистра. Сначала возвращается самая новая страница в хронологическом порядке. Предел страницы и фильтра — 65 536 кодовых единиц UTF-16. При усечении в конце страницы появляется подсказка. Повторите вызов с тем же файлом и фильтром, передав `logCursor`. Он учитывает оставшееся число совпадений. Для слишком длинной строки следующая страница содержит её начало или предыдущий фрагмент. Каждый вызов перечитывает файл. После ротации начните заново.
 
 **Совет:** для диагностики MCP удобнее `tail_tool_log` и `filterKeyword`.
 </details>
@@ -626,6 +631,9 @@ Git определяет checkout по переданному файлу или 
 **Параметры:**
 - `lastNLines: int = 200`
 - `filterKeyword: string? = null`
+- `logCursor: string? = null` — значение из предыдущего ответа для чтения более раннего текста.
+
+Пределы и порядок чтения страниц совпадают с `read_log_tail`.
 </details>
 
 <details>

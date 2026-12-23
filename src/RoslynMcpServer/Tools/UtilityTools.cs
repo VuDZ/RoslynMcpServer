@@ -405,8 +405,9 @@ public sealed class UtilityTools
         [Description("Path to the log file. Omit for the latest mcp-*.log in the resolved log directory.")] string? filePath = null,
         [Description("Lines to return from the end.")] int lastNLines = 200,
         [Description("Case-insensitive keyword filter applied before the tail.")] string? filterKeyword = null,
+        [Description("Older log page. Repeat the file and filter.")] string? logCursor = null,
         CancellationToken cancellationToken = default) =>
-        ReadLogTailCore(nameof(ReadLogTail), filePath, lastNLines, filterKeyword, cancellationToken);
+        ReadLogTailCore(nameof(ReadLogTail), filePath, lastNLines, filterKeyword, logCursor, cancellationToken);
 
     [McpServerTool(Name = "read_file_range", Title = "ReadFileRange")]
     [Description("Reads a line range from a disk file with original line numbers.")]
@@ -1614,8 +1615,9 @@ public sealed class UtilityTools
     public Task<string> TailToolLog(
         [Description("Lines to return from the end.")] int lastNLines = 200,
         [Description("Case-insensitive keyword filter applied before the tail.")] string? filterKeyword = null,
+        [Description("Older log page. Repeat the file and filter.")] string? logCursor = null,
         CancellationToken cancellationToken = default) =>
-        ReadLogTailCore(nameof(TailToolLog), filePath: null, lastNLines, filterKeyword, cancellationToken);
+        ReadLogTailCore(nameof(TailToolLog), filePath: null, lastNLines, filterKeyword, logCursor, cancellationToken);
 
     [McpServerTool(Name = "manage_agent_scratchpad", Title = "ManageAgentScratchpad")]
     [Description("Reads, writes, appends, or clears .agent_memory/scratchpad.md under process CWD. Writes files.")]
@@ -1722,6 +1724,7 @@ public sealed class UtilityTools
         string? filePath,
         int lastNLines,
         string? filterKeyword,
+        string? logCursor,
         CancellationToken cancellationToken)
     {
         var started = Stopwatch.GetTimestamp();
@@ -1763,7 +1766,7 @@ public sealed class UtilityTools
                 return Complete($"File not found: `{fullPath}`", success: false);
             }
 
-            var result = LogTailReader.ReadTail(fullPath, lastNLines, filterKeyword, cancellationToken);
+            var result = LogTailReader.ReadTail(fullPath, lastNLines, filterKeyword, logCursor, cancellationToken);
             if (string.IsNullOrEmpty(result))
             {
                 var hasFilter = !string.IsNullOrWhiteSpace(filterKeyword);

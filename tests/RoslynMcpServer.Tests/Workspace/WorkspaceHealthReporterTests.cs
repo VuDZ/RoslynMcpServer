@@ -26,6 +26,57 @@ public sealed class WorkspaceHealthReporterTests
     }
 
     [Fact]
+    public void Load_distinguishes_empty_references_from_missing_core_types_without_compiling_projects()
+    {
+        using var services = new ServiceCollection()
+            .AddLogging()
+            .AddRoslynMcpCoreServices(new McpToolProfileOptions { Profile = "full" })
+            .BuildServiceProvider();
+        using var workspace = new AdhocWorkspace();
+        var empty = workspace.AddProject("NoReferences", LanguageNames.CSharp);
+        var partial = workspace.AddProject("NoCore", LanguageNames.CSharp);
+        var healthy = workspace.AddProject("Healthy", LanguageNames.CSharp);
+        var solution = workspace.CurrentSolution
+            .AddMetadataReference(partial.Id, MetadataReference.CreateFromFile(typeof(AdhocWorkspace).Assembly.Location))
+            .AddMetadataReference(healthy.Id, MetadataReference.CreateFromFile(typeof(object).Assembly.Location))
+            .AddProjectReference(healthy.Id, new ProjectReference(empty.Id));
+
+        var health = WorkspaceHealthReporter.BuildHealthSection(
+            "App.sln", solution, services.GetRequiredService<McpToolActivationService>());
+
+        Assert.Contains("NoReferences", health);
+        Assert.Contains("Affected projects: 2", health);
+        Assert.Contains("Projects with zero metadata references: 1", health);
+        Assert.Contains("NoCore", health);
+        Assert.Contains("System.Object", health);
+        Assert.Contains("System.Boolean", health);
+        Assert.Contains("includeCompilationHealth", health);
+        Assert.DoesNotContain("Healthy", health);
+        Assert.All(solution.Projects, project => Assert.False(project.TryGetCompilation(out _)));
+    }
+
+    [Fact]
+    public void Reference_warning_counts_all_affected_projects_but_limits_examples()
+    {
+        using var services = new ServiceCollection()
+            .AddLogging()
+            .AddRoslynMcpCoreServices(new McpToolProfileOptions { Profile = "full" })
+            .BuildServiceProvider();
+        using var workspace = new AdhocWorkspace();
+        for (var i = 0; i < 7; i++)
+        {
+            workspace.AddProject($"Missing{i}", LanguageNames.CSharp);
+        }
+
+        var health = WorkspaceHealthReporter.BuildHealthSection(
+            "App.sln", workspace.CurrentSolution, services.GetRequiredService<McpToolActivationService>());
+
+        Assert.Contains("Projects with zero metadata references: 7", health);
+        Assert.Equal(5, health.Split('\n').Count(line => line.Contains("`Missing", StringComparison.Ordinal)));
+        Assert.Contains("Other affected projects: 2", health);
+    }
+
+    [Fact]
     public void HasRestoreAssets_missing_obj_does_not_throw()
     {
         var root = CreateTempRoot();
