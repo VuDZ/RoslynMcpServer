@@ -619,11 +619,18 @@ public sealed class TestTools
                 ? fullPath
                 : WorkspaceRootResolver.FindSolutionOrProjectInDirectory(fullPath) ?? fullPath;
 
+            var projectSettings = route.DllRoute ? null : TestProjectSettings.TryResolve(
+                _solutionManager.GetLoadedWorkspacePath(),
+                targetPath,
+                _solutionManager.LoadedConfiguration,
+                _solutionManager.LoadedPlatformRaw);
             string? effectiveConfiguration;
             try
             {
                 effectiveConfiguration = DotNetConfigurationArguments.Coalesce(
-                    configuration, _solutionManager.LoadedConfiguration, nameof(configuration));
+                    configuration,
+                    projectSettings?.Configuration ?? _solutionManager.LoadedConfiguration,
+                    nameof(configuration));
             }
             catch (ArgumentException ex)
             {
@@ -660,7 +667,7 @@ public sealed class TestTools
                 effectivePlatform = DotNetConfigurationArguments.CoalescePlatformForTarget(
                     platform,
                     _solutionManager.LoadedPlatformRaw,
-                    _solutionManager.LoadedPlatform,
+                    projectSettings?.Platform ?? _solutionManager.LoadedPlatform,
                     targetPath);
             }
             catch (ArgumentException ex)
@@ -684,6 +691,10 @@ public sealed class TestTools
                     effectiveConfiguration,
                     effectivePlatform,
                     _solutionManager.LoadedBuildArgs);
+                if (projectSettings is not null)
+                {
+                    plan = projectSettings.ApplySolutionDirectory(plan);
+                }
             }
             catch (ArgumentException ex)
             {
@@ -721,7 +732,13 @@ public sealed class TestTools
                 var missingOutput = DotNetTestArguments.RemainingTimeout(timeout, Stopwatch.GetElapsedTime(started)) == TimeSpan.Zero
                     ? null
                     : TestOutputPreflight.FindMissing(
-                        targetPath, workDir, effectiveConfiguration, effectivePlatform, sdk, cancellationToken);
+                        targetPath,
+                        workDir,
+                        effectiveConfiguration,
+                        effectivePlatform,
+                        projectSettings?.SolutionDirectory,
+                        sdk,
+                        cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 timeout = DotNetTestArguments.RemainingTimeout(timeout, Stopwatch.GetElapsedTime(started));
                 if (timeout == TimeSpan.Zero)

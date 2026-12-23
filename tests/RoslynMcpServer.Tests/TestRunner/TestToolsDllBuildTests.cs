@@ -1,6 +1,7 @@
 using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.Logging.Abstractions;
+using RoslynMcpServer.Diagnostics;
 using RoslynMcpServer.Tools;
 using Xunit;
 
@@ -144,6 +145,53 @@ public sealed class TestToolsDllBuildTests
         Assert.Contains("### Execution context", report, StringComparison.Ordinal);
         Assert.Contains("build-meta", report, StringComparison.Ordinal);
         Assert.Equal(includeWarnings, report.Contains("CS0168", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Project_run_inherits_solution_directory_and_mapped_platform_only_for_the_member_project()
+    {
+        MsBuildBootstrapper.Register();
+        using var tree = new TempTree();
+        var directory = Directory.CreateDirectory(Path.Combine(tree.Root, "Test solution")).FullName;
+        var project = tree.Write(Path.Combine(directory, "AppTests.csproj"), "<Project />");
+        var other = tree.Write("AppTests.csproj", "<Project />");
+        var solution = tree.Write(Path.Combine(directory, "App.sln"), SingleProjectSln.Replace("EndGlobal", """
+              GlobalSection(SolutionConfigurationPlatforms) = preSolution
+                Debug|Win32 = Debug|Win32
+              EndGlobalSection
+              GlobalSection(ProjectConfigurationPlatforms) = postSolution
+                {11111111-1111-1111-1111-111111111111}.Debug|Win32.ActiveCfg = Debug|x86
+                {11111111-1111-1111-1111-111111111111}.Debug|Win32.Build.0 = Debug|x86
+              EndGlobalSection
+            EndGlobal
+            """, StringComparison.Ordinal));
+        var manager = SolutionManagerTestFactory.Create();
+        Set(manager, "_loadedPath", solution);
+        manager.GetType().GetProperty(nameof(SolutionManager.LoadedConfiguration))!.SetValue(manager, "Debug");
+        manager.GetType().GetProperty(nameof(SolutionManager.LoadedPlatform))!.SetValue(manager, "Win32");
+        manager.GetType().GetProperty(nameof(SolutionManager.LoadedPlatformRaw))!.SetValue(manager, "Win32");
+        manager.ApplySessionBuildArgs("-p:BuildOnly=true");
+        var runner = new RecordingRunner();
+        var tools = new TestTools(manager, NullLogger<TestTools>.Instance, runner.Run);
+
+        await tools.RunDotNetTest(project, noBuild: false);
+        await tools.RunTestByFilter(project, "FullyQualifiedName~Sample", noBuild: true);
+
+        Assert.Equal(3, runner.Arguments.Count);
+        Assert.All(runner.Arguments, command =>
+        {
+            Assert.Contains($"-p:SolutionDir=\"{directory.Replace('\\', '/')}/\"", command, StringComparison.Ordinal);
+            Assert.Contains("-p:Platform=\"x86\"", command, StringComparison.Ordinal);
+        });
+        Assert.Contains("BuildOnly", runner.Arguments[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("BuildOnly", runner.Arguments[1], StringComparison.Ordinal);
+        runner.Clear();
+
+        await tools.RunSpecificTest(project, className: "Sample", noBuild: true, platform: "x64");
+        Assert.Contains("-p:Platform=\"x64\"", Assert.Single(runner.Arguments), StringComparison.Ordinal);
+        runner.Clear();
+        await tools.RunDotNetTest(other, noBuild: true);
+        Assert.DoesNotContain("SolutionDir", Assert.Single(runner.Arguments), StringComparison.Ordinal);
     }
 
     [Fact]

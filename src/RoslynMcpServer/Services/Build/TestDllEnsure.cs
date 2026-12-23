@@ -160,7 +160,10 @@ internal sealed class TestDllEnsure
         if (request.Policy == TestBuildPolicy.Never)
         {
             return Refuse(
-                NeverRefused,
+                reason == ReasonCoverageUnknown
+                    ? NeverRefused + " The workspace cannot verify all build inputs, even after a successful build. "
+                        + "Omit `noBuild` and use `buildPolicy` = `auto` to build the solution target before testing."
+                    : NeverRefused,
                 reason,
                 request.AssemblyPath,
                 solutionTarget,
@@ -470,16 +473,12 @@ internal sealed class TestDllEnsure
         string testArguments;
         try
         {
-            // noRestore on this process would be a second restore. The caller's flag
-            // is applied only to the solution pre-build. The test process does not restore.
             testArguments = DotNetTestArguments.Build(
                 request.SolutionPath,
                 request.Filter,
                 noBuild: true,
                 noRestore: true,
-                request.Context.Configuration,
-                request.Context.Platform,
-                request.AssemblyPath);
+                testAssemblyPath: request.AssemblyPath);
         }
         catch (ArgumentException ex)
         {

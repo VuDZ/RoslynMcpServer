@@ -29,9 +29,12 @@ public static class DotNetTestArguments
         ArgumentException.ThrowIfNullOrWhiteSpace(testTarget);
 
         var args = $"test \"{testTarget}\" --logger \"console;verbosity=normal\" --verbosity normal";
-        args = DotNetConfigurationArguments.Append(args, configuration);
-        // Platform naming follows the solution/project path, not a binariesPath DLL.
-        args = DotNetConfigurationArguments.AppendPlatform(args, platform, targetPath);
+        // A DLL goes straight to VSTest, which rejects MSBuild properties such as -p:Platform=Win32.
+        if (string.IsNullOrWhiteSpace(testAssemblyPath))
+        {
+            args = DotNetConfigurationArguments.Append(args, configuration);
+            args = DotNetConfigurationArguments.AppendPlatform(args, platform, targetPath);
+        }
 
         if (noBuild)
         {

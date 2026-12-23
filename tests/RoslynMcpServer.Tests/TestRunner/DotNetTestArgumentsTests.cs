@@ -190,12 +190,13 @@ public sealed class DotNetTestArgumentsTests
             noBuild: false,
             noRestore: false,
             configuration: "Sit-Debug",
+            platform: "Win32",
             testAssemblyPath: dll);
 
         Assert.False(plan.IncludesPreTestBuild);
         Assert.Null(plan.PreTestBuildArguments);
         Assert.Equal(
-            $"test \"{dll}\" --logger \"console;verbosity=normal\" --verbosity normal -c \"Sit-Debug\" --no-build --filter \"FullyQualifiedName~Foo\"",
+            $"test \"{dll}\" --logger \"console;verbosity=normal\" --verbosity normal --no-build --filter \"FullyQualifiedName~Foo\"",
             plan.TestArguments);
     }
 

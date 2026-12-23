@@ -69,6 +69,12 @@ public sealed class TestDllEnsureTests
         Assert.Equal(ExpectedBuild(sln), second.BuildArguments);
         Assert.Equal(TestDllEnsure.ReasonCoverageUnknown, second.Reason);
         Assert.True(second.TestsStarted);
+
+        held.Runner.Clear();
+        var refused = await held.Ensure.ExecuteAsync(held.Request(TestBuildPolicy.Never));
+        Assert.Empty(held.Runner.Arguments);
+        Assert.Contains("build inputs", refused.Error, StringComparison.Ordinal);
+        Assert.Contains("`auto`", refused.Error, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -111,7 +117,7 @@ public sealed class TestDllEnsureTests
         Assert.DoesNotContain("--no-restore", result.BuildArguments, StringComparison.Ordinal);
         Assert.DoesNotContain("AppTests.csproj", result.BuildArguments, StringComparison.Ordinal);
         Assert.Equal(
-            $"test \"{dll}\" --logger \"console;verbosity=normal\" --verbosity normal -c \"Sit-Debug\" -p:Platform=\"x64\" --no-build --no-restore --filter \"FullyQualifiedName~Sample\"",
+            $"test \"{dll}\" --logger \"console;verbosity=normal\" --verbosity normal --no-build --no-restore --filter \"FullyQualifiedName~Sample\"",
             result.TestArguments);
         Assert.DoesNotContain("AppTests.csproj", result.TestArguments, StringComparison.Ordinal);
         Assert.DoesNotContain("-t:", result.TestArguments, StringComparison.Ordinal);

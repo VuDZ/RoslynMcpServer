@@ -17,6 +17,17 @@ internal static class TestOutputPreflight
             string? configuration,
             string? platform,
             DotNetSdkEnvironment.SdkPinInfo sdk,
+            CancellationToken cancellationToken) =>
+        FindMissing(targetPath, workingDirectory, configuration, platform, null, sdk, cancellationToken);
+
+    internal static (string AssemblyPath, string Configuration, string Platform, string Framework, string? SolutionConfiguration)?
+        FindMissing(
+            string targetPath,
+            string workingDirectory,
+            string? configuration,
+            string? platform,
+            string? solutionDirectory,
+            DotNetSdkEnvironment.SdkPinInfo sdk,
             CancellationToken cancellationToken)
     {
         try
@@ -36,6 +47,11 @@ internal static class TestOutputPreflight
                 {
                     // A nested global.json can select another SDK during evaluation of an imported project.
                     continue;
+                }
+
+                if (solutionDirectory is not null)
+                {
+                    properties["SolutionDir"] = solutionDirectory;
                 }
 
                 properties["VSTestNoBuild"] = "true";

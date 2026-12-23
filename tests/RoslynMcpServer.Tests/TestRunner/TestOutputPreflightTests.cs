@@ -105,6 +105,37 @@ public sealed class TestOutputPreflightTests
     }
 
     [Fact]
+    public void Direct_project_preflight_evaluates_imports_with_the_loaded_solution_directory()
+    {
+        using var files = new TestFiles();
+        var solution = files.Write("Solution dir/Sample.sln",
+            SolutionWithMappings.Replace("Selected.csproj", "nested/Selected.csproj", StringComparison.Ordinal));
+        var project = files.Write("Solution dir/nested/Selected.csproj", CustomOutputProject.Replace(
+            "</Project>", """<Import Project="$(SolutionDir)common.props" /></Project>""", StringComparison.Ordinal));
+        files.Write("Solution dir/common.props", """
+            <Project>
+              <PropertyGroup>
+                <OutputPath>mapped/$(Configuration)/$(Platform)/</OutputPath>
+              </PropertyGroup>
+            </Project>
+            """);
+        var settings = TestProjectSettings.TryResolve(solution, project, "Retail", "x64");
+        Assert.NotNull(settings);
+
+        var missing = TestOutputPreflight.FindMissing(
+            project,
+            files.Root,
+            settings.Configuration,
+            settings.Platform,
+            settings.SolutionDirectory,
+            files.Sdk,
+            default);
+
+        var expected = Path.Combine(files.Root, "Solution dir", "nested", "mapped", "Release", "AnyCPU", "RenamedTests.dll");
+        Assert.Equal(expected, missing?.AssemblyPath);
+    }
+
+    [Fact]
     public void Invalid_solution_filter_leaves_the_diagnostic_to_msbuild()
     {
         using var files = new TestFiles();
