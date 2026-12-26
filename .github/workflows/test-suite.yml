@@ -13,7 +13,7 @@ on:
         type: string
         default: macos-15
       skip-macos-tests:
-        description: 'Omit macOS tests from a manual release'
+        description: 'Omit the three macOS test jobs'
         type: boolean
         default: false
       macos-shard:

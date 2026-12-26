@@ -2,6 +2,10 @@
 
 The normal CI and Release matrix runs unit, TIA integration and analyzer lifecycle tests on Windows, Ubuntu and macOS. A manual CI run selects one macOS shard. Both manual workflows offer `macos_runner` with `macos-15` (default) or `macos-26`.
 
+## Push to main
+
+To omit the three macOS test jobs for one push to `main`, include `[skip macos tests]` in the message of the last commit being pushed. Windows and Ubuntu still run all three test suites. Pull requests and manual runs ignore the marker.
+
 ## Manual release
 
 Leave `skip_macos_tests` off for the full matrix. When hosted macOS runners are scarce, enabling it omits only the three macOS test jobs and records the decision in the run summary. The six Windows and Ubuntu jobs still gate packaging. The chosen Mac must still build both `osx-arm64` archives and smoke-test each one before publication. A failed build, smoke check or test still blocks publication.
