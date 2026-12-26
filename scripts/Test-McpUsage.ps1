@@ -124,6 +124,35 @@ try {
     Assert-Near 0 (Get-Timeout $report 15).idle_gib_hours 'M1 T15 has no tail'
     Assert-Near (10 / 60) $report.machines[0].observation.usable_hours 'Observation duration'
     Assert-Equal '2026-10-29T23:55:00.0000000+00:00' $report.machines[0].observation.start 'UTC is preserved across PowerShell date parsing'
+    Assert-Equal 0 $report.machines[0].startup.Count 'Old journals have no startup records'
+
+    New-Tape
+    Add-Process
+    Add-Process -Process 'b'
+    Add-Process -Process 'c'
+    Add-Process -Process 'd'
+    Add-Process -Process 'e'
+    Add-Event 'a' 1 'startup' @{
+        profile = 'full'; process_to_main_ms = 25; host_started_ms = 100
+        handshake_status = 'ok'; handshake_response_ms = 200
+        tools_list_status = 'ok'; tools_list_response_ms = 300; tools_list_wait_ms = 80; tools_list_processing_ms = 20
+    }
+    Add-Event 'b' 1 'startup' @{ profile = 'full'; process_to_main_ms = 5; tools_list_status = 'ok'; tools_list_response_ms = 400 }
+    Add-Event 'c' 1 'startup' @{ profile = 'full'; process_to_main_ms = $null; tools_list_status = 'ok'; tools_list_response_ms = 500 }
+    Add-Event 'd' 1 'startup' @{ profile = 'full'; process_to_main_ms = 5; tools_list_status = 'error'; tools_list_response_ms = 50 }
+    Add-Event 'e' 1 'startup' @{ profile = 'lite'; host_started_ms = 15; tools_list_status = 'missing' }
+    $report = Invoke-Case 'startup'
+    $startup = $report.machines[0].startup
+    Assert-Equal 2 $startup.Count 'Separate tool profiles'
+    Assert-Equal 4 $startup[0].records 'Full profile records include errors'
+    Assert-Equal 3 $startup[0].tools_list_response_ms.count 'Only successful list sends'
+    Assert-Near 400 $startup[0].tools_list_response_ms.p50 'Offsets from managed entry'
+    Assert-Equal 2 $startup[0].process_to_tools_list_ms.count 'Unknown pre-main is not zero'
+    Assert-Near 365 $startup[0].process_to_tools_list_ms.p50 'Median estimated process-to-send interval'
+    Assert-Near 405 $startup[0].process_to_tools_list_ms.p95 'Nearest rank p95'
+    Assert-Near 80 $startup[0].tools_list_wait_ms.p50 'Observed inter-message interval'
+    Assert-Near 20 $startup[0].tools_list_processing_ms.p50 'List processing excludes the wait'
+    Assert-Equal $null $startup[1].tools_list_response_ms.p50 'Host start does not imply a list response'
 
     New-Tape
     Add-Process -Calls @(@{ start = 600; end = 601 }) -End 660

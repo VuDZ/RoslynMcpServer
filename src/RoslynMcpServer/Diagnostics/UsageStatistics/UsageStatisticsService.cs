@@ -16,6 +16,8 @@ namespace RoslynMcpServer.Diagnostics.UsageStatistics;
 /// <summary>Best-effort local usage events; producers never perform file or process I/O.</summary>
 public sealed class UsageStatisticsService : IHostedService, IDisposable
 {
+    internal static bool EnabledByEnvironment => IsEnabled(Environment.GetEnvironmentVariable("ROSLYN_MCP_USAGE"));
+
     internal Task WritesCompleted => _writerTask;
 
     internal string? WorkspaceKey
@@ -32,7 +34,7 @@ public sealed class UsageStatisticsService : IHostedService, IDisposable
     public UsageStatisticsService(ILogger<UsageStatisticsService> logger, IOptions<McpToolProfileOptions> options)
         : this(
             ServerUserDirectories.FromEnvironment().UsageDirectory,
-            IsEnabled(Environment.GetEnvironmentVariable("ROSLYN_MCP_USAGE")),
+            EnabledByEnvironment,
             logger,
             profile: options.Value.Profile)
     {
@@ -97,6 +99,7 @@ public sealed class UsageStatisticsService : IHostedService, IDisposable
         }
 
         _samplerCancellation.Cancel();
+        _startup?.Stop();
         Emit("exit", new() { ["reason"] = _exitReason });
         _events.Writer.TryComplete();
         try
@@ -128,6 +131,19 @@ public sealed class UsageStatisticsService : IHostedService, IDisposable
     internal static bool IsEnabled(string? value) =>
         !string.Equals(value, "0", StringComparison.OrdinalIgnoreCase)
         && !string.Equals(value, "false", StringComparison.OrdinalIgnoreCase);
+
+    internal void TrackStartup(StartupProfiler startup)
+    {
+        if (_enabled)
+        {
+            _startup = startup;
+            startup.Completed += fields =>
+            {
+                fields["profile"] = _profile;
+                Emit("startup", fields);
+            };
+        }
+    }
 
     internal UsageToolCall? BeginTool(string name, bool requiresWorkspace)
     {
@@ -465,6 +481,7 @@ public sealed class UsageStatisticsService : IHostedService, IDisposable
 
     private sealed record Failure(string Type, int Code);
 
+    private StartupProfiler? _startup;
     private Failure? _pendingFailure;
     private readonly bool _enabled;
     private readonly ILogger<UsageStatisticsService> _logger;

@@ -4,6 +4,8 @@ Tracks MCP tools relevant to [`AGENTS.md.sample`](AGENTS.md.sample) (copy into a
 
 ### Unreleased
 
+- Local usage reports now distinguish host startup from the first MCP handshake and tool list. Set `ROSLYN_MCP_STARTUP_PROFILE=1` for phase timings. [Measure a published server and a fresh OpenCode session](docs/startup/README.md).
+
 - Startup instructions guide agents to Roslyn for C# declarations, usages, implementations and calls. The guidance reflects the tools available at startup.
 - `search_code` moved from `files` to `core`. Plain `lite` now has 17 tools and `files` adds seven. The tool sets for `lite` with `files` and the default `full` profile are unchanged.
 - When a semantic query has no workspace, a single root solution gets ready-to-use `load_workspace` arguments. Multiple solutions remain a choice. The server never loads a discovered candidate automatically.

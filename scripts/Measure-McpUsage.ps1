@@ -244,6 +244,55 @@ function Get-ToolSummary($Rows) {
     }
 }
 
+function Get-StartupSummary($Rows) {
+    $groups = @{}
+    foreach ($row in $Rows) {
+        if ($row.v -ne 1 -or $row.ev -ne 'startup') { continue }
+        $harness = Get-SafeName $row.harness
+        $profile = if ($row.Contains('profile') -and $row.profile -in @('full', 'lite')) { $row.profile } else { 'unknown' }
+        $id = $harness + ':' + $profile
+        if (-not $groups.ContainsKey($id)) {
+            $groups[$id] = @{
+                harness = $harness; profile = $profile; records = 0
+                tools_list_response_ms = [Collections.Generic.List[double]]::new()
+                process_to_tools_list_ms = [Collections.Generic.List[double]]::new()
+                handshake_response_ms = [Collections.Generic.List[double]]::new()
+                host_started_ms = [Collections.Generic.List[double]]::new()
+                tools_list_wait_ms = [Collections.Generic.List[double]]::new()
+                tools_list_processing_ms = [Collections.Generic.List[double]]::new()
+            }
+        }
+        $group = $groups[$id]
+        $group.records++
+        $hostStarted = Get-Number $row 'host_started_ms'
+        if ($null -ne $hostStarted) { $group.host_started_ms.Add($hostStarted) }
+        $handshake = Get-Number $row 'handshake_response_ms'
+        if ($row.Contains('handshake_status') -and $row.handshake_status -eq 'ok' -and $null -ne $handshake) {
+            $group.handshake_response_ms.Add($handshake)
+        }
+        $list = Get-Number $row 'tools_list_response_ms'
+        if (-not $row.Contains('tools_list_status') -or $row.tools_list_status -ne 'ok' -or $null -eq $list) { continue }
+        $group.tools_list_response_ms.Add($list)
+        $preMain = Get-Number $row 'process_to_main_ms'
+        if ($null -ne $preMain) { $group.process_to_tools_list_ms.Add($preMain + $list) }
+        foreach ($name in @('tools_list_wait_ms', 'tools_list_processing_ms')) {
+            $value = Get-Number $row $name
+            if ($null -ne $value) { $group[$name].Add($value) }
+        }
+    }
+    foreach ($group in @($groups.Values | Sort-Object harness, profile)) {
+        foreach ($name in @($group.Keys | Where-Object { $_ -like '*_ms' })) {
+            $samples = @($group[$name] | Sort-Object)
+            $group[$name] = @{
+                count = $samples.Count
+                p50 = Get-Median $samples
+                p95 = if ($samples.Count) { $samples[[Math]::Ceiling($samples.Count * 0.95) - 1] } else { $null }
+            }
+        }
+        $group
+    }
+}
+
 function Measure-Machine([string]$Label, $Rows, $Warnings) {
     $timeouts = @(5, 15, 30, 60)
     $timeline = [Collections.Generic.SortedDictionary[double, object]]::new()
@@ -697,6 +746,7 @@ function Measure-Machine([string]$Label, $Rows, $Warnings) {
             candidates = $subagentCandidates; establishes_parentage = $false
             workspaces = @($subagentByKey.Keys | ForEach-Object { @{ key = $keyLabels[$_]; candidates = $subagentByKey[$_] } })
         }
+        startup = @(Get-StartupSummary $totalRows)
         tools = @(Get-ToolSummary $totalRows)
         workspace_operations = $loadSummary
         workspaces = $workspaceResults
@@ -803,6 +853,12 @@ foreach ($result in $results) {
     $duplicateText = if ($null -eq $result.duplication.gib_hours) { 'unknown' } else { ([double]$result.duplication.gib_hours).ToString('0.###', [Globalization.CultureInfo]::InvariantCulture) }
     $markdown.Add('')
     $markdown.Add('Duplicate memory: ' + $duplicateText + ' GiB·h. Subagent candidates are a same-harness heuristic, not verified parentage.')
+    foreach ($startup in $result.startup) {
+        $estimate = $startup.process_to_tools_list_ms
+        $timings = if ($estimate.count) { 'p50 {0:N1} ms, p95 {1:N1} ms' -f $estimate.p50, $estimate.p95 } else { 'unknown' }
+        $markdown.Add(('Startup ({0}, {1}) recorded {2} successful first tools/list sends in {3} startup records. Estimated process start to SDK send was {4} ({5} samples).' -f
+            $startup.harness, $startup.profile, $startup.tools_list_response_ms.count, $startup.records, $timings, $estimate.count))
+    }
     $watchers = $result.disk_watchers
     $medianWatchers = if ($null -eq $watchers.median_watchers) { 'unknown' } else { ([double]$watchers.median_watchers).ToString('0.#', [Globalization.CultureInfo]::InvariantCulture) }
     $maxWatchers = if ($null -eq $watchers.max_watchers) { 'unknown' } else { [string]$watchers.max_watchers }

@@ -25,10 +25,13 @@ public sealed class UsageStatisticsFiltersTests
     {
         using var files = new UsageTestFiles();
         using var usage = new UsageStatisticsService(files.UsageDirectory);
+        var startup = new StartupProfiler(TimeProvider.System.GetTimestamp(), DateTimeOffset.UtcNow, detailed: true);
+        usage.TrackStartup(startup);
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(usage);
         builder.Services.AddRoslynMcpServerTools(new McpToolProfileOptions { Profile = "full" });
+        builder.Services.Configure<McpServerOptions>(startup.Register);
         using var host = builder.Build();
         var cancelRequestId = new TaskCompletionSource<RequestId>(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancelStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -71,6 +74,7 @@ public sealed class UsageStatisticsFiltersTests
         await using var server = McpServer.Create(
             transport, options, host.Services.GetService<ILoggerFactory>(), host.Services);
         var running = server.RunAsync(cancellation.Token);
+        startup.HostStarted();
         try
         {
             await using var client = await McpClient.CreateAsync(
@@ -81,6 +85,10 @@ public sealed class UsageStatisticsFiltersTests
                     ClientInfo = new Implementation { Name = "usage-integration", Version = "1.0" },
                 },
                 cancellationToken: cancellation.Token);
+            Assert.False(string.IsNullOrEmpty(client.ServerInstructions));
+            Assert.Equal(options.ServerInstructions, client.ServerInstructions);
+            var tools = await client.ListToolsAsync(cancellationToken: cancellation.Token);
+            Assert.Contains(tools, tool => tool.Name == "get_tool_help");
             var help = await client.CallToolAsync(
                 "get_tool_help",
                 new Dictionary<string, object?> { ["toolName"] = "read_file_range" },
@@ -175,6 +183,13 @@ public sealed class UsageStatisticsFiltersTests
         }
 
         var events = await files.ReadEventsAsync(usage);
+        var profile = Assert.Single(events, item => item.GetProperty("ev").GetString() == "startup");
+        var expectedMethod = protocolVersion == "2025-11-25" ? "initialize" : "server/discover";
+        Assert.Equal(expectedMethod, profile.GetProperty("handshake_method").GetString());
+        Assert.Equal("ok", profile.GetProperty("handshake_status").GetString());
+        Assert.Equal("ok", profile.GetProperty("tools_list_status").GetString());
+        Assert.True(profile.GetProperty("tools_list_processing_ms").GetDouble() >= 0);
+        Assert.DoesNotContain("usage-integration", profile.GetRawText());
         var clientEvent = Assert.Single(events, item => item.GetProperty("ev").GetString() == "client"
             && item.GetProperty("name").GetString() == "usage-integration");
         Assert.Equal(protocolVersion, clientEvent.GetProperty("protocol").GetString());

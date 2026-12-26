@@ -13,6 +13,7 @@
 ## События
 
 - `start`: `cwd`, `gc`, `cores`, `profile`.
+- `startup` (с 1.7.11, максимум одна запись за процесс) содержит `profile`, `process_to_main_ms`, `host_started_ms`, `handshake_method`, `handshake_status`, `handshake_response_ms`, `tools_list_status`, `tools_list_response_ms`. При `ROSLYN_MCP_STARTUP_PROFILE=1` добавляются смещения фаз, получение запросов и уведомления, интервалы ожидания и обработки. Пропущенные измерения не заменяются нулём. [Поля и границы измерений](../startup/README.md).
 - `client`: `name`, `version`, `protocol`; legacy initialize либо request metadata ревизии 2026-07-28. Повтор одной идентичности не дублируется.
 - `tool_start`: `call`, `name`, `start_ts`, `workspace_key`, `requires_workspace`.
 - `tool`: те же поля идентичности вызова, `duration_ms`, `success`, `lazy_load`.

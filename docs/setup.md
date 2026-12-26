@@ -269,6 +269,8 @@ Configuration and drop-in plugins survive an npx package update. Ordinary settin
 
 Usage collection is enabled by default. Set `ROSLYN_MCP_USAGE=0` (or `false`) before starting the server to disable it. Local `usage/usage-YYYYMMDD-N.jsonl` files record process/client identity, workspace paths and load properties, tool names/timings, and memory/activity snapshots. They contain no tool arguments, result text, environment values, or command lines. Files rotate at 32 MiB and expire after 60 days; deleting them is safe, and an enabled collector creates new records. Nothing is uploaded.
 
+The `startup` event records the host start and the first handshake and tool list responses. Set `ROSLYN_MCP_STARTUP_PROFILE=1` for individual startup phases and request timings. `ROSLYN_MCP_USAGE=0` disables both levels. SDK send completion alone cannot show when a client saw the tools. See [startup benchmarks](startup/README.md).
+
 Run `pwsh ./scripts/Measure-McpUsage.ps1 -InputDirectory <usage-directory> -Machine <label> -OutputPath <report-prefix>` to write JSON and Markdown reports. Pass directory and label arrays for multiple machines. Reports replace workspace identities with per-machine labels such as `K1`; share reports, keeping raw files private. All timeout variants are reported; the owner chooses a strategy from the results. Check the analyzer with `pwsh ./scripts/Test-McpUsage.ps1`. See [the schema](usage-statistics/schema.md) and [privacy](../PRIVACY.md).
 
 ## Saved edits and the semantic snapshot
