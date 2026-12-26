@@ -186,7 +186,7 @@ public sealed class SolutionManager
     internal Solution? SanitizedSnapshotSource => _sanitizedPublishedSolutionSource;
 
     /// <summary>True when a watcher error or a directory rename asked the next flush to re-read every known document.</summary>
-    internal bool RefreshAllDocumentsPending => _refreshAllDocuments;
+    internal bool RefreshAllDocumentsPending => Volatile.Read(ref _refreshAllDocuments) != 0;
 
     internal WorkspaceInputSession? DiskWatcherSession => _diskWatcherSession;
 
@@ -908,7 +908,7 @@ public sealed class SolutionManager
             _dirtyNonCSharpPaths.Clear();
             _nonCSharpTexts.Clear();
             _missingOnDiskPaths.Clear();
-            _refreshAllDocuments = false;
+            _refreshAllDocuments = 0;
             _staleEvidence = new WorkspaceStaleEvidence(Guid.Empty);
             _workspace?.Dispose();
             _workspace = null;
@@ -1134,11 +1134,7 @@ public sealed class SolutionManager
             {
                 configReadWait?.Dispose();
                 usageAttempt = null;
-                return new WorkspaceLoadPreparationResult(
-                    published,
-                    LastShadowCopyResults,
-                    CaptureProjectListUnderLock(),
-                    LastDiagnostics);
+                return CaptureLoadResultUnderLock(published, LastShadowCopyResults, CaptureProjectListUnderLock());
             }
 
             _workspaceLoadInProgress = true;
@@ -1373,8 +1369,29 @@ public sealed class SolutionManager
             }
         }
 
-        return new WorkspaceLoadPreparationResult(solution, shadowCopyResults, projectList, LastDiagnostics);
+        return CaptureLoadResultUnderLock(solution, shadowCopyResults, projectList);
     }
+
+    private WorkspaceLoadPreparationResult CaptureLoadResultUnderLock(
+        Solution solution,
+        IReadOnlyList<AnalyzerReferenceShadowCopier.RewriteResult> shadowCopyResults,
+        ProjectListSnapshot projectList) =>
+        new(
+            solution,
+            shadowCopyResults,
+            projectList,
+            LastDiagnostics,
+            LoadedConfiguration,
+            LoadedPlatform,
+            LoadedTargetFramework,
+            LoadedBuildArgs,
+            PublicationAdmission == SemanticPublicationAdmission.Unavailable
+                ? FormatNoPublishedSolutionMessage("Semantic workspace is unavailable.")
+                : null,
+            LastPublicationPlan,
+            LastExecutionObservation,
+            ShadowCopyAnalyzersEnabled,
+            GetProjectGraphStaleHint());
 
     private ProjectListSnapshot CaptureProjectListUnderLock() => new(
         _solution,
@@ -1424,7 +1441,7 @@ public sealed class SolutionManager
     /// </summary>
     internal void RequestRefreshAllDocumentsForTests()
     {
-        _refreshAllDocuments = true;
+        Volatile.Write(ref _refreshAllDocuments, 1);
     }
 
     /// <summary>Test seam: the watcher <c>Error</c> callback, including a logger that throws.</summary>
@@ -2054,7 +2071,7 @@ public sealed class SolutionManager
                 candidate,
                 baseSolution!,
                 context,
-                explicitWrite,
+                (explicitWrite, originalBytes),
                 cancellationToken)
             .ConfigureAwait(false);
     }
@@ -2099,7 +2116,7 @@ public sealed class SolutionManager
         Solution candidate,
         Solution baseForDocuments,
         WorkspaceWriteOperationContext operationContext,
-        ExplicitFileWrite? explicitWrite,
+        (ExplicitFileWrite Write, byte[] OriginalBytes)? explicitWrite,
         CancellationToken cancellationToken)
     {
         var workspace = _workspace;
@@ -2167,7 +2184,7 @@ public sealed class SolutionManager
                         SavedPaths = saved,
                         WorkspaceApplied = true,
                         OverlayPublished = true,
-                        AddedUtf8Bom = explicitWrite?.AddedUtf8Bom ?? false,
+                        AddedUtf8Bom = explicitWrite?.Write.AddedUtf8Bom ?? false,
                     });
                 }
 
@@ -2267,6 +2284,7 @@ public sealed class SolutionManager
     private async Task WriteTrackedBytesToDiskAsync(
         string canonical,
         byte[] payload,
+        byte[]? expectedBytes,
         CancellationToken cancellationToken)
     {
         if (IsInjectedWriteFailure(canonical))
@@ -2286,6 +2304,7 @@ public sealed class SolutionManager
                 _diskWatcherSession,
                 canonical,
                 payload,
+                expectedBytes,
                 afterStagingPrefix is null ? null : () => afterStagingPrefix(canonical),
                 cancellationToken)
             .ConfigureAwait(false);
@@ -2297,7 +2316,7 @@ public sealed class SolutionManager
         Solution newSolution,
         List<string> saved,
         List<(string Path, string Text, Encoding WriteEncoding)> savedTexts,
-        ExplicitFileWrite? explicitWrite,
+        (ExplicitFileWrite Write, byte[] OriginalBytes)? explicitWrite,
         CancellationToken cancellationToken)
     {
         var savedPaths = new HashSet<string>(saved, _pathComparer);
@@ -2318,29 +2337,29 @@ public sealed class SolutionManager
                 continue;
             }
 
-            if (IsMissingOnDisk(fullPath))
-            {
-                _logger.LogWarning(
-                    "Skip persist of missing-on-disk path {Path} until workspace reload.",
-                    fullPath);
-                continue;
-            }
-
             var newSourceText = await newDoc.GetTextAsync(cancellationToken).ConfigureAwait(false);
             var text = newSourceText.ToString();
             var oldSourceText = await oldDoc.GetTextAsync(cancellationToken).ConfigureAwait(false);
-            var prepared = _pathComparer.Equals(fullPath, explicitWrite?.Path) ? explicitWrite : null;
-            var writeEncoding = prepared?.Encoding ?? SourceTextEncoding.ResolveForWrite(oldSourceText, newSourceText, fullPath);
+            var prepared = _pathComparer.Equals(fullPath, explicitWrite?.Write.Path) ? explicitWrite : null;
+            var writeEncoding = prepared?.Write.Encoding ?? SourceTextEncoding.ResolveForWrite(oldSourceText, newSourceText, fullPath);
             var sameText = oldSourceText.ContentEquals(newSourceText);
             if (prepared is null && sameText)
             {
                 continue;
             }
 
+            // A recreated file stays blocked until reload. Skipping its edit would report a partial rename as complete.
+            if (IsMissingOnDisk(fullPath))
+            {
+                throw new IOException($"Source file was removed from disk: '{fullPath}'. Reload the workspace before writing.");
+            }
+
             // A watcher can lag behind a text or encoding change. Confirm the explicit target on disk,
             // then publish any stale snapshot without rewriting bytes that already match.
             // See docs/project-review-2026-11-25/task-28-p1-full-write-stale-snapshot-hi.md.
-            if (prepared is not null && await FileMatchesCandidateAsync(fullPath, prepared.Bytes, cancellationToken).ConfigureAwait(false))
+            if (prepared is { } target
+                && await WorkspaceFilePersistence.FileMatchesCandidateAsync(fullPath, target.Write.Bytes, cancellationToken)
+                    .ConfigureAwait(false))
             {
                 if (!sameText || oldSourceText.Encoding is not { } previous
                     || previous.CodePage != writeEncoding.CodePage || !previous.Preamble.SequenceEqual(writeEncoding.Preamble))
@@ -2352,8 +2371,11 @@ public sealed class SolutionManager
                 continue;
             }
 
-            var payload = prepared?.Bytes ?? PersistedPayload.FromText(text, writeEncoding);
-            await WriteTrackedBytesToDiskAsync(fullPath, payload, cancellationToken).ConfigureAwait(false);
+            // Explicit writes start from disk even when the watcher lags. A Roslyn edit depends on
+            // the exact source snapshot used to compute it, including its encoding and BOM.
+            var expectedBytes = prepared?.OriginalBytes ?? PersistedPayload.FromText(oldSourceText.ToString(), writeEncoding);
+            var payload = prepared?.Write.Bytes ?? PersistedPayload.FromText(text, writeEncoding);
+            await WriteTrackedBytesToDiskAsync(fullPath, payload, expectedBytes, cancellationToken).ConfigureAwait(false);
             savedPaths.Add(fullPath);
             saved.Add(fullPath);
             savedTexts.Add((fullPath, text, writeEncoding));
@@ -2364,21 +2386,6 @@ public sealed class SolutionManager
                 throw new OperationCanceledException("CancelAfterDocumentWrites");
             }
         }
-    }
-
-    private static async Task<bool> FileMatchesCandidateAsync(
-        string path,
-        byte[] payload,
-        CancellationToken cancellationToken)
-    {
-        var file = new FileInfo(path);
-        if (!file.Exists || file.Length != payload.Length)
-        {
-            return false;
-        }
-
-        var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-        return bytes.AsSpan().SequenceEqual(payload);
     }
 
     private static IEnumerable<TextDocument> GetDocumentsToPersist(Solution oldSolution, Solution newSolution)
@@ -2584,7 +2591,7 @@ public sealed class SolutionManager
         _dirtyNonCSharpPaths.Clear();
         _nonCSharpTexts.Clear();
         _missingOnDiskPaths.Clear();
-        _refreshAllDocuments = false;
+        _refreshAllDocuments = 0;
         ShadowCopyAnalyzersEnabled = false;
         ShadowCopyRootDirectory = null;
         AnalyzerShadowMapping = null;
@@ -2823,6 +2830,8 @@ public sealed class SolutionManager
     private async Task FlushDirtyDocumentsUnderLockAsync(CancellationToken cancellationToken)
     {
         ReconcileInputEvents();
+        // Claim only the current request. A watcher error during this flush must survive for the next one.
+        var refreshAll = Interlocked.Exchange(ref _refreshAllDocuments, 0) != 0;
         var workspace = _workspace;
         if (workspace is null)
         {
@@ -2839,11 +2848,9 @@ public sealed class SolutionManager
                 _dirtyNonCSharpPaths.TryRemove(key, out _);
             }
 
-            _refreshAllDocuments = false;
             return;
         }
 
-        var refreshAll = _refreshAllDocuments;
         if (refreshAll)
         {
             QueueKnownNonCSharpDocuments(workspace.CurrentSolution);
@@ -2881,7 +2888,6 @@ public sealed class SolutionManager
             }
         }
 
-        _refreshAllDocuments = false;
         WorkspaceDocumentDiskSyncResult result;
         bool nonCSharpChanged;
         try
@@ -2913,7 +2919,7 @@ public sealed class SolutionManager
             }
             if (refreshAll)
             {
-                _refreshAllDocuments = true;
+                Volatile.Write(ref _refreshAllDocuments, 1);
             }
             throw;
         }
@@ -3054,7 +3060,11 @@ public sealed class SolutionManager
     {
         var canonical = InputPathCanon.TryCanonicalize(fullPath) ?? fullPath;
         cancellationToken.ThrowIfCancellationRequested();
-        await WriteTrackedBytesToDiskAsync(canonical, payload ?? PersistedPayload.FromText(text, encoding), cancellationToken)
+        await WriteTrackedBytesToDiskAsync(
+                canonical,
+                payload ?? PersistedPayload.FromText(text, encoding),
+                expectedBytes: null,
+                cancellationToken)
             .ConfigureAwait(false);
         if (_workspace is null
             || !WorkspaceDiskEventClassifier.SyncsNonCSharpDocumentText(_diskWatcherSession?.InputMap, canonical)
@@ -3231,7 +3241,7 @@ public sealed class SolutionManager
             }
             if (directoryRename)
             {
-                _refreshAllDocuments = true;
+                Volatile.Write(ref _refreshAllDocuments, 1);
                 directoryRenamed = true;
                 // The refresh heuristic also accepts extensionless files; that cannot justify an irreversible baseline gap.
                 // Ignore metadata renames such as .git/index.lock -> index. See docs/rapid-tia/epoch-1-project-level/evidence/task-03-review-round-5.md (R5-003).
@@ -3282,7 +3292,7 @@ public sealed class SolutionManager
         var overflow = e.GetException() is InternalBufferOverflowException;
         if (!session.TryRun(() =>
             {
-                _refreshAllDocuments = true;
+                Volatile.Write(ref _refreshAllDocuments, 1);
                 // FileSystemWatcher raises Error for a full buffer. It does not raise Error for every
                 // event it drops, so silence is not evidence that the graph is unchanged. The lost
                 // paths are not identified, so the gap covers the whole graph.
@@ -3764,7 +3774,7 @@ public sealed class SolutionManager
     private WorkspaceInputSession? _diskWatcherSession;
     private WorkspaceDiskWatcherStatus _diskWatcherStatus = WorkspaceDiskWatcherStatus.None;
     private readonly ConcurrentDictionary<string, byte> _missingOnDiskPaths;
-    private volatile bool _refreshAllDocuments;
+    private int _refreshAllDocuments;
     private volatile WorkspaceStaleEvidence _staleEvidence = new(Guid.Empty);
     private MSBuildWorkspace? _workspace;
     private Solution? _solution;

@@ -14,9 +14,33 @@ server's per-user state directory, or in `ROSLYN_MCP_LOG_DIR` when set. The inte
 a remote product-telemetry channel.
 
 `load_workspace`, symbol search, diagnostics, AST edits, ILSpy decompile, and
-`get_changed_files` (`git status --porcelain`) stay on the machine. Incoming
-MCP parameters are logged locally by default; see the Logs section in
-[docs/setup.md](docs/setup.md#logs).
+`get_changed_files` (`git status --porcelain`) stay on the machine.
+
+## Local text logs
+
+The default JSON-RPC trace records request IDs, methods and tool names.
+Tool outcome records include status, response length and estimated token count.
+The log also contains timestamps, request timings and operation-specific metrics,
+such as search match counts. The default trace omits parameters, search patterns,
+response previews and diagnostic lines extracted from responses.
+
+For troubleshooting, enable only the detail you need before starting the server.
+
+- `MCP_LOG_INCOMING_RPC=full` includes incoming parameters. The preview
+  replaces the top-level tool argument `environment` with `[redacted]` before
+  truncation. `MCP_LOG_INCOMING_RPC_MAX_CHARS` defaults to 8000, with `0`
+  for no limit. `MCP_LOG_INCOMING_RPC=0` or `false` disables the incoming trace.
+- `ROSLYN_MCP_LOG_TOOL_OUTPUT=full` includes full tool responses. These can
+  contain source code, search terms and output from child processes, including
+  any environment values those processes print.
+
+Even in full mode, `read_log_tail` and `tail_tool_log` omit their arguments
+and returned text so that reading the active log does not copy matches back into it.
+
+These settings apply to the call trace. Other messages from individual tools,
+the SDK, plugins and exception handlers may include paths, diagnostics or other
+sensitive data. Review logs before sharing them. Neither option changes tool
+responses or local usage collection.
 
 ## Local usage records
 

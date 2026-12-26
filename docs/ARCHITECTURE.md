@@ -20,7 +20,7 @@ flowchart LR
     Services --> ILSpy["ILSpy decompiler"]
 ```
 
-The server does not contain an autonomous agent or choose which tool to invoke. It exposes capabilities and structured guidance; the client-side agent plans and calls them. Repository-level `AGENTS.md` rules are therefore part of the effective system: they tell the agent when and how to use the server.
+The server exposes capabilities and startup guidance through MCP. The client controls which tools and instructions reach the agent. Repository rules can provide project-specific context, but no additional policy file is required.
 
 ## Runtime composition
 
@@ -179,10 +179,10 @@ Tools return human-readable Markdown rather than raw compiler or process logs. P
 
 Serilog writes rolling files under the server's per-user state directory, or `ROSLYN_MCP_LOG_DIR` when set:
 
-- incoming JSON-RPC logging is enabled by default and can be disabled with `MCP_LOG_INCOMING_RPC=0`;
-- parameter logging is capped by `MCP_LOG_INCOMING_RPC_MAX_CHARS`;
-- tool telemetry logs compact outcome/highlight lines by default;
-- `ROSLYN_MCP_LOG_TOOL_OUTPUT=full` logs complete tool responses.
+- incoming JSON-RPC parameters are omitted by default. Set `MCP_LOG_INCOMING_RPC=full` to include them.
+- `MCP_LOG_INCOMING_RPC_MAX_CHARS` limits parameters in detailed mode.
+- tool telemetry records outcome metadata by default. Use `ROSLYN_MCP_LOG_TOOL_OUTPUT=full` for response details. Log-tail calls omit returned text even then.
+- individual diagnostics can still include sensitive information. See [Privacy](../PRIVACY.md).
 
 Logs can contain repository paths, source fragments, command arguments, and MCP parameters. Do not pass secrets in prompts or tool arguments, and apply normal access controls and retention rules to the log directory. The server does not send product telemetry or workspace contents to a remote service of its own; network use is limited to explicit MCP tool calls that invoke `dotnet` against a configured feed (see [PRIVACY.md](../PRIVACY.md)).
 
@@ -237,7 +237,7 @@ For a new or changed built-in MCP tool:
 4. Add the tool once to `McpToolCatalog` with the correct group and classification.
 5. Register new constructor dependencies in `RoslynMcpServiceCollectionExtensions`; do not construct heavyweight services inside tools.
 6. Add focused xUnit coverage for the service/parser and catalog or activation behavior.
-7. Update the [tool history and reference](tools.md#agent-tools-by-version) and [`AGENTS.md.sample`](../samples/AGENTS.md.sample) only when agent-visible policy changes.
+7. Update the [tool reference](tools.md), [changelog](../CHANGELOG.md) and startup guidance when the corresponding behavior changes.
 8. Build and test through the MCP tools. For a shippable behavior change, apply the repository versioning and publish/reload procedure.
 
 Prefer cancellation-aware async I/O, minimal diffs, and deterministic helper logic. New long-running operations need an explicit budget and a context-safe response shape.

@@ -28,7 +28,7 @@ def measure(args, home):
             tools = {item["function"]["name"] for item in body.get("tools", [])}
             messages = "\n".join(str(m["content"]) for m in body.get("messages", [])
                                  if m.get("role") in ("system", "developer"))
-            instructions = "For C# and .NET, use Roslyn before grep" in messages
+            instructions = all(name in messages for name in ("find_symbol_definition", "find_usages", "search_code", "load_workspace"))
             if "first_ms" not in result:
                 result["first_ms"] = round((received - start) * 1000, 1)
                 result["first_instructions"] = instructions

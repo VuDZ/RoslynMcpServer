@@ -59,6 +59,8 @@ public sealed class WorkspaceEntryPolicyTests : IDisposable
 
         var missing = await workspace.LoadWorkspace(Path.Combine(_root.FullName, "Missing.csproj"));
         Assert.Contains("Solution or project file not found.", missing, StringComparison.Ordinal);
+        Assert.Contains($"Active workspace: `{_projectPath}`", missing, StringComparison.Ordinal);
+        Assert.Contains("retry `load_workspace`", missing, StringComparison.Ordinal);
         Assert.EndsWith("Warning: " + CustomGuidance, missing, StringComparison.Ordinal);
 
         await File.WriteAllTextAsync(_sourcePath, "public sealed class Sample : MissingType { }");
@@ -69,6 +71,44 @@ public sealed class WorkspaceEntryPolicyTests : IDisposable
         var continuation = await build.RunDotNetBuild(_projectPath, reportCursor: "invalid-cursor");
         Assert.DoesNotContain(CustomGuidance, continuation, StringComparison.Ordinal);
         await manager.ClearWorkspaceAsync();
+    }
+
+    [Fact]
+    public async Task Failed_load_names_only_a_retained_published_workspace()
+    {
+        using var host = CreateHost(new());
+        var manager = host.Services.GetRequiredService<SolutionManager>();
+        var workspace = host.Services.GetRequiredService<WorkspaceTools>();
+        var missing = Path.Combine(_root.FullName, "Missing.slnx");
+        try
+        {
+            var initial = await workspace.LoadWorkspace(missing);
+            Assert.Contains("No semantic workspace is active.", initial, StringComparison.Ordinal);
+            Assert.Contains("retry `load_workspace`", initial, StringComparison.Ordinal);
+            Assert.DoesNotContain("Active workspace:", initial, StringComparison.Ordinal);
+            Assert.Null(manager.GetCurrentSolution());
+
+            await workspace.LoadWorkspace(_solutionPath);
+            var published = manager.GetCurrentSolution();
+            Assert.NotNull(published);
+            var rejected = await workspace.LoadWorkspace(Path.Combine(_root.FullName, "App.slnf"));
+            Assert.StartsWith("Error: Cannot load solution filter", rejected, StringComparison.Ordinal);
+            Assert.Contains($"Active workspace: `{_solutionPath}`", rejected, StringComparison.Ordinal);
+            Assert.Same(published, manager.GetCurrentSolution());
+
+            // This failure comes after the path has changed but before the new solution is published.
+            manager.BeforeDiskWatcherStartForTests = () => throw new IOException("Injected watcher startup failure.");
+            var late = await workspace.LoadWorkspace(_projectPath);
+            Assert.Contains("Injected watcher startup failure.", late, StringComparison.Ordinal);
+            Assert.Contains("No semantic workspace is active.", late, StringComparison.Ordinal);
+            Assert.DoesNotContain("Active workspace:", late, StringComparison.Ordinal);
+            Assert.DoesNotContain(_solutionPath, late, StringComparison.Ordinal);
+            Assert.Null(manager.GetCurrentSolution());
+        }
+        finally
+        {
+            await manager.ClearWorkspaceAsync();
+        }
     }
 
     [Fact]
@@ -163,8 +203,17 @@ public sealed class WorkspaceEntryPolicyTests : IDisposable
             }
 
             Assert.Contains("class Sample", blocks[0].Text, StringComparison.Ordinal);
+            var rejected = await client.CallToolAsync(
+                "load_workspace",
+                new Dictionary<string, object?> { ["workspacePath"] = Path.Combine(_root.FullName, "Missing.slnx") },
+                cancellationToken: deadline.Token);
+            Assert.False(rejected.IsError ?? false);
+            var report = Assert.Single(rejected.Content.OfType<TextContentBlock>()).Text;
+            Assert.Contains($"Active workspace: `{_projectPath}`", report, StringComparison.Ordinal);
+
             var next = await client.CallToolAsync("get_class_skeleton", arguments, cancellationToken: deadline.Token);
             var nextText = Assert.Single(next.Content.OfType<TextContentBlock>()).Text;
+            Assert.Contains("class Sample", nextText, StringComparison.Ordinal);
             Assert.DoesNotContain(CustomGuidance, nextText, StringComparison.Ordinal);
         }
         finally
@@ -178,6 +227,103 @@ public sealed class WorkspaceEntryPolicyTests : IDisposable
             {
             }
 
+            await manager.ClearWorkspaceAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Watcher_error_during_a_dirty_flush_keeps_the_next_full_refresh_pending()
+    {
+        using var host = CreateHost(new());
+        var manager = host.Services.GetRequiredService<SolutionManager>();
+        var lostPath = Path.Combine(_root.FullName, "Lost.cs");
+        File.WriteAllText(lostPath, "class Before {}");
+        try
+        {
+            var solution = await manager.LoadAsync(_projectPath);
+            manager.SilenceDiskWatchersForTests();
+            var id = Assert.Single(solution.GetDocumentIdsWithFilePath(lostPath));
+            Assert.Equal("class Before {}", (await solution.GetDocument(id)!.GetTextAsync()).ToString());
+
+            File.WriteAllText(_sourcePath, "class Changed {}");
+            manager.NotifyDiskWatcherChange(
+                manager.DiskWatcherSession!,
+                new FileSystemEventArgs(WatcherChangeTypes.Changed, _root.FullName, "Sample.cs"));
+            manager.DuringDiskFlushForTests = () =>
+            {
+                File.WriteAllText(lostPath, "class After {}");
+                manager.NotifyDiskWatcherError(new InternalBufferOverflowException("Lost events."));
+            };
+            await manager.EnsureDiskChangesAppliedAsync();
+            Assert.True(manager.RefreshAllDocumentsPending);
+
+            using var cancellation = new CancellationTokenSource();
+            manager.DuringDiskFlushForTests = cancellation.Cancel;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => manager.EnsureDiskChangesAppliedAsync(cancellation.Token));
+            Assert.True(manager.RefreshAllDocumentsPending);
+
+            manager.DuringDiskFlushForTests = null;
+            var refreshed = await manager.GetPublishedSolutionAfterDiskSyncAsync();
+            Assert.Equal("class After {}", (await refreshed!.GetDocument(id)!.GetTextAsync()).ToString());
+            Assert.False(manager.RefreshAllDocumentsPending);
+            var snapshot = manager.PullInputSnapshot();
+            Assert.Equal(InputCoverage.Unknown, snapshot.Coverage);
+            Assert.Contains(snapshot.Gaps, gap => gap.Reason == InputCoverageReason.WatcherBufferOverflow);
+        }
+        finally
+        {
+            await manager.ClearWorkspaceAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Load_report_keeps_its_parameters_after_another_workspace_takes_over()
+    {
+        using var host = CreateHost(new());
+        var manager = host.Services.GetRequiredService<SolutionManager>();
+        using var resume = new ManualResetEventSlim();
+        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var workspace = new WorkspaceTools(
+            manager,
+            new PauseBeforeReportLogger(paused, resume),
+            host.Services.GetRequiredService<McpToolActivationService>());
+
+        // Project diagnostics run after the first load released the lock but before it formats its response.
+        var first = Task.Run(() => workspace.LoadWorkspace(
+            _solutionPath,
+            configuration: "Release",
+            platform: "Any CPU",
+            buildArgs: "-p:Marker=First",
+            logProjectOutputDiagnostics: true));
+        try
+        {
+            await paused.Task.WaitAsync(TimeSpan.FromMinutes(1));
+            manager.DiscardNextProvenanceSnapshot = true;
+            await manager.LoadAndPrepareAsync(
+                _projectPath,
+                shadowCopyInSolutionAnalyzers: true,
+                CancellationToken.None,
+                configuration: "Debug",
+                platform: "x64",
+                targetFramework: "net11.0",
+                buildArgs: "-p:Marker=Second");
+            Assert.Equal(_projectPath, manager.GetLoadedWorkspacePath());
+            Assert.Null(manager.GetCurrentSolution());
+            resume.Set();
+
+            var report = await first;
+            Assert.Contains($"Solution/project:** `{_solutionPath}`", report, StringComparison.Ordinal);
+            Assert.Contains("MSBuild Configuration:** `Release`", report, StringComparison.Ordinal);
+            Assert.Contains("MSBuild Platform:** `AnyCPU`", report, StringComparison.Ordinal);
+            Assert.Contains("MSBuild TargetFramework:** (SDK/workspace default)", report, StringComparison.Ordinal);
+            Assert.Contains("BuildArgs:** `-p:Marker=First`", report, StringComparison.Ordinal);
+            Assert.Contains("Successfully loaded workspace.", report, StringComparison.Ordinal);
+            Assert.DoesNotContain("Semantic workspace is unavailable.", report, StringComparison.Ordinal);
+        }
+        finally
+        {
+            resume.Set();
             await manager.ClearWorkspaceAsync();
         }
     }
@@ -200,6 +346,27 @@ public sealed class WorkspaceEntryPolicyTests : IDisposable
         var host = builder.Build();
         host.Services.GetRequiredService<SolutionManager>().SearchPrewarmEnabled = false;
         return host;
+    }
+
+    private sealed class PauseBeforeReportLogger(TaskCompletionSource paused, ManualResetEventSlim resume)
+        : ILogger<WorkspaceTools>
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (paused.TrySetResult())
+            {
+                resume.Wait(TimeSpan.FromMinutes(1));
+            }
+        }
     }
 
     private readonly DirectoryInfo _root;

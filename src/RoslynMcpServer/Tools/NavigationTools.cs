@@ -26,11 +26,10 @@ public sealed class NavigationTools
 
     [McpServerTool(Name = "find_symbol_references", Title = "Find symbol references")]
     [Description(
-        "Find semantic references to a specific C# declaration or overload by file and position. Also accepts a unique declaration in a file or a name/FQN. "
-        + "Requires a loaded workspace. Linked sites appear once per group. Unbound calls may be missing. "
-        + "Check the caller with get_diagnostics_for_file. Use overflowCursor for more results.")]
+        "Find C# references in the loaded workspace. For metadata or an overload, pass filePath+line+column at a bound use. "
+        + "Name/FQN selects source declarations only. Unbound calls may be missing. Check get_diagnostics_for_file.")]
     public async Task<string> FindSymbolReferences(
-        [Description("Simple name or exact FQN (no global:: or ()). Optional with filePath+line+column. Case-insensitive across the solution, case-sensitive in a file.")]
+        [Description("Simple name (case-sensitive in a file) or exact FQN. Optional with filePath+line+column.")]
         string? symbolName = null,
         [Description("C# file for a position or unique declaration. Omit for solution-wide search.")]
         string? filePath = null,
@@ -42,7 +41,7 @@ public sealed class NavigationTools
         int? maxResults = null,
         [Description("True: append source line (max 400 chars). Omit → RoslynMcp.jsonc preview, else false.")]
         bool? preview = null,
-        [Description("Next in-memory overflow chunk; does not start a new search.")]
+        [Description("Pass alone for the next stored chunk.")]
         string? overflowCursor = null,
         [Description("Requires filePath. Keep direct receivers of class virtual/override/abstract methods. Cross-project types match by FQN.")]
         bool directOnly = false,
@@ -230,10 +229,10 @@ public sealed class NavigationTools
 
     [McpServerTool(Name = "find_symbol_definition", Title = "Find symbol definitions in workspace")]
     [Description(
-        "Find where a C# symbol is declared in the loaded workspace. Search by name and optional symbolKind, or use a unique file declaration or position. "
-        + "Linked declarations share one entry with kind, projects, column and FQN. Use overflowCursor for more results.")]
+        "Find C# declarations in the loaded workspace by name, unique file declaration or position. "
+        + "Name/FQN searches source only. A position can identify a metadata symbol. Linked declarations list their projects.")]
     public async Task<string> FindSymbolDefinition(
-        [Description("Name. Optional with filePath+line+column. Case-insensitive across the solution, case-sensitive in a file.")]
+        [Description("Simple name (case-sensitive in a file) or exact FQN. Optional with filePath+line+column.")]
         string? symbolName = null,
         [Description("C# file for a position or unique declaration. Omit for solution-wide search.")]
         string? filePath = null,
@@ -245,7 +244,7 @@ public sealed class NavigationTools
         int? maxResults = null,
         [Description("True: append source line (max 400 chars). Omit → RoslynMcp.jsonc preview, else false.")]
         bool? preview = null,
-        [Description("Next in-memory overflow chunk; no new search.")]
+        [Description("Pass alone for the next stored chunk.")]
         string? overflowCursor = null,
         [Description("Solution-wide only: type, method, property, field or event.")] string? symbolKind = null,
         [Description("With filePath: exact project name or project file path.")]
@@ -388,7 +387,8 @@ public sealed class NavigationTools
                     return ToolTelemetry.TraceAndReturn(
                         nameof(FindSymbolDefinition),
                         _solutionManager.WithDiskSyncNotes(
-                            $"Symbol `{trimmedName}` was not found in the current solution (no matching {kind} declarations)."));
+                            $"Symbol `{trimmedName}` was not found in the current solution (no matching {kind} declarations)."
+                            + Environment.NewLine + SymbolDeclarationResolver.NameSearchGuidance));
                 }
             }
 
@@ -443,16 +443,16 @@ public sealed class NavigationTools
 
     [McpServerTool(Name = "find_usages", Title = "Find symbol usages across solution")]
     [Description(
-        "Find semantic uses of a C# symbol by simple name or exact FQN across the loaded workspace. "
-        + "Lists all matching declaration groups. Unbound calls may be missing. Use find_implementations for type hierarchies.")]
+        "Find uses of C# source declarations in the loaded workspace. Unbound calls may be missing. "
+        + "For metadata use find_symbol_references by position.")]
     public async Task<string> FindUsages(
-        [Description("Simple name (case-insensitive) or exact FQN (Namespace.Type or Namespace.Type.Member; no global::, no ()).")]
-        string symbolName,
+        [Description("Simple name (case-insensitive) or exact FQN (Namespace.Type.Member). Required unless continuing.")]
+        string? symbolName = null,
         [Description("Listing cap 1–500. Default 50 / ROSLYN_MCP_MAX_RESULTS / RoslynMcp.jsonc max-results; explicit wins.")]
         int? maxResults = null,
         [Description("True: append source line (max 400 chars). Omit → RoslynMcp.jsonc preview, else false.")]
         bool? preview = null,
-        [Description("Next in-memory overflow chunk; does not start a new search.")]
+        [Description("Pass alone for the next stored chunk.")]
         string? overflowCursor = null,
         CancellationToken cancellationToken = default)
     {
@@ -471,7 +471,7 @@ public sealed class NavigationTools
 
             if (string.IsNullOrWhiteSpace(symbolName))
             {
-                return ToolTelemetry.TraceFailureAndReturn(toolName, "Error: `symbolName` is empty.");
+                return ToolTelemetry.TraceFailureAndReturn(toolName, "Error: provide `symbolName` for a new search or `overflowCursor` to continue.");
             }
 
             return await FindReferencesByNameAsync(
@@ -499,19 +499,18 @@ public sealed class NavigationTools
 
     [McpServerTool(Name = "find_implementations", Title = "Find interface implementations or derived types")]
     [Description(
-        "Find C# interface implementations, derived interfaces and subclasses in the loaded workspace. "
-        + "Short names return one section per base. Narrow by qualified name. Linked types list their projects. "
-        + "Optional maxResults/preview/overflowCursor.")]
+        "Find implementations, derived interfaces and subclasses of a C# source type in the loaded workspace. "
+        + "Short names return one section per base.")]
     public async Task<string> FindImplementations(
-        [Description("Simple name or exact qualified declaration name, e.g. Demo.IProvider<T>.")]
-        string symbolName,
+        [Description("Simple name or exact qualified name (Demo.IProvider<T>). Required unless continuing.")]
+        string? symbolName = null,
         [Description("When true (default), include indirect implementations and derived types.")]
         bool transitive = true,
         [Description("Listing cap 1–500. Default 50 / ROSLYN_MCP_MAX_RESULTS / RoslynMcp.jsonc max-results; explicit wins.")]
         int? maxResults = null,
         [Description("True: append source line (max 400 chars). Omit → RoslynMcp.jsonc preview, else false.")]
         bool? preview = null,
-        [Description("Next in-memory overflow chunk; does not start a new search.")]
+        [Description("Pass alone for the next stored chunk.")]
         string? overflowCursor = null,
         CancellationToken cancellationToken = default)
     {
@@ -530,7 +529,7 @@ public sealed class NavigationTools
 
             if (string.IsNullOrWhiteSpace(symbolName))
             {
-                return ToolTelemetry.TraceFailureAndReturn(toolName, "Error: `symbolName` is empty.");
+                return ToolTelemetry.TraceFailureAndReturn(toolName, "Error: provide `symbolName` for a new search or `overflowCursor` to continue.");
             }
 
             var resolvedMax = NavigationListingHelper.ResolveMaxResults(
@@ -574,7 +573,9 @@ public sealed class NavigationTools
             {
                 return ToolTelemetry.TraceAndReturn(
                     toolName,
-                    $"No type declaration named `{trimmedName}` was found in the current solution.");
+                    _solutionManager.WithDiskSyncNotes(
+                        $"No type declaration named `{trimmedName}` was found in the current solution."
+                        + Environment.NewLine + SymbolDeclarationResolver.NameSearchGuidance));
             }
 
             var unsupported = typeSymbols
@@ -762,7 +763,9 @@ public sealed class NavigationTools
             return ToolTelemetry.TraceAndReturn(
                 toolName,
                 _solutionManager.WithDiskSyncNotes(
-                    $"No declarations named `{trimmedName}` were found in the current solution.{Environment.NewLine}{ReferenceCoverageNote}"));
+                    $"No declarations named `{trimmedName}` were found in the current solution."
+                    + Environment.NewLine + SymbolDeclarationResolver.NameSearchGuidance
+                    + Environment.NewLine + ReferenceCoverageNote));
         }
 
         // Capture declaring locations on the resolve snapshot; remap before SymbolFinder on any retry snapshot.

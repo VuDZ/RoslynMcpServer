@@ -177,19 +177,26 @@ In `.vscode/mcp.json`:
 <details>
 <summary>OpenCode</summary>
 
-The archive includes `install2opencode.ps1`. Run it with PowerShell (`pwsh` on Linux and macOS) from the root of your repository. It registers the server in `opencode.json` with a 10-minute call timeout, which OpenCode needs for builds and tests, and adds the agent rules from step 3 to `AGENTS.md`.
+Add the [server entry](samples/opencode.json.sample) to `opencode.json` and set the executable path. If already registered, keep the existing name and settings and update the path in place.
 
-```powershell
-& /absolute/path/to/RoslynMCP/install2opencode.ps1
+```json
+{
+  "mcp": {
+    "servers": {
+      "roslyn": {
+        "type": "local",
+        "command": [
+          "C:/Tools/RoslynMCP/RoslynMcpServer.exe"
+        ]
+      }
+    }
+  }
+}
 ```
 
 </details>
 
-**3. Add repository rules.** At startup the server sends guidance on using Roslyn for C# symbols and `search_code` for text. The client decides which instructions and tools reach the agent. If a semantic query reports no workspace, the agent can call `load_workspace` and retry. With `workspace-path` configured, the first semantic query loads the workspace automatically.
-
-Copy [`AGENTS.md.sample`](samples/AGENTS.md.sample) into your repository as `AGENTS.md`, or merge it into an existing one. Use it to specify your solution, build and test commands, and when to use MCP tools. Codex, Cursor and OpenCode read `AGENTS.md`. For Claude Code, add a line with `@AGENTS.md` to `CLAUDE.md`.
-
-**4. Try it.** Restart the client, then ask:
+**3. Check the connection.** No additional `AGENTS.md` rules are required. The server supplies guidance at startup and in tool descriptions. Clients control which instructions and tools reach the agent. Restart your client and try this with a trusted solution.
 
 > Use Roslyn MCP: call `get_mcp_server_info`, load the solution in this repository, and list its projects. Then find every implementation of `<an interface you know>`.
 
@@ -209,7 +216,6 @@ More setup detail is in [Installation and configuration](docs/setup.md): all pla
 
 - [Installation and configuration](docs/setup.md): platforms, clients, tool profiles, configuration, logs, security
 - [Tool reference](docs/tools.md): every tool and its parameters
-- [`AGENTS.md.sample`](samples/AGENTS.md.sample): the agent policy to copy into your repository
 - [Architecture](docs/ARCHITECTURE.md): how the workspace, file watching, build and test tools fit together
 - [CHANGELOG](CHANGELOG.md): agent-visible changes by version
 - [Plugin guide](samples/RoslynMcpPlugin/README.md): adding your own tools

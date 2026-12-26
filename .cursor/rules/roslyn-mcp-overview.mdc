@@ -17,7 +17,7 @@ Server paths below are relative to `src/RoslynMcpServer/`.
 - `Services/` — `Workspace` (`SolutionManager`), `Analyzers`, `Build`, `Editing`, `Navigation`, `Resolve`, `Testing`; helpers that do not belong to one of those stay at the root
 - `Diagnostics/` — parsers (build, VSTest, NuGet audit), SDK mismatch, MSBuild locator
 - `tests/RoslynMcpServer.Tests/` — xUnit; `InternalsVisibleTo`
-- Docs: `README.md` + `README.ru.md` (intro, quick start), `docs/setup.md` and `docs/tools.md` (+ `.ru.md`), `samples/AGENTS.md.sample` (copy to app repos as `AGENTS.md`)
+- Docs: `README.md` + `README.ru.md` (intro, quick start), `docs/setup.md` and `docs/tools.md` (+ `.ru.md`). The server provides startup guidance through `initialize.instructions`.
 
 ## DI / tools
 

@@ -19,11 +19,7 @@ public static class ProjectFileHelper
             throw new ArgumentException("Package id is empty.");
         }
 
-        var fullPath = Path.GetFullPath(projectPath);
-        if (!File.Exists(fullPath) || !fullPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ArgumentException($"Path must be an existing .csproj file: `{fullPath}`.");
-        }
+        var fullPath = GetProjectPath(projectPath);
 
         var doc = XDocument.Load(fullPath, LoadOptions.PreserveWhitespace);
         var root = doc.Root ?? throw new InvalidOperationException("Invalid .csproj root.");
@@ -78,11 +74,7 @@ public static class ProjectFileHelper
             throw new ArgumentException("Package id is empty.");
         }
 
-        var fullPath = Path.GetFullPath(projectPath);
-        if (!File.Exists(fullPath))
-        {
-            throw new FileNotFoundException("Project file not found.", fullPath);
-        }
+        var fullPath = GetProjectPath(projectPath);
 
         var doc = XDocument.Load(fullPath, LoadOptions.PreserveWhitespace);
         var root = doc.Root ?? throw new InvalidOperationException("Invalid .csproj root.");
@@ -100,5 +92,16 @@ public static class ProjectFileHelper
         await writeFile(fullPath, doc.ToString(), SourceTextEncoding.BomFreeUtf8, cancellationToken)
             .ConfigureAwait(false);
         return $"Removed PackageReference `{packageId}` from `{fullPath}`.";
+    }
+
+    private static string GetProjectPath(string projectPath)
+    {
+        var fullPath = Path.GetFullPath(projectPath);
+        if (!File.Exists(fullPath) || !fullPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException($"Path must be an existing .csproj file: `{fullPath}`.");
+        }
+
+        return fullPath;
     }
 }

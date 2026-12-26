@@ -1,6 +1,7 @@
 using System.Reflection;
 using Microsoft.Extensions.Logging.Abstractions;
 using RoslynMcpServer.Services;
+using RoslynMcpServer.Diagnostics;
 using RoslynMcpServer.Tools;
 using Xunit;
 
@@ -103,6 +104,59 @@ public sealed class SolutionManagerPathResolutionTests
         }
         finally
         {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Package_tools_edit_the_workspace_copy_and_leave_the_working_directory_copy_untouched()
+    {
+        MsBuildBootstrapper.Register();
+        var manager = CreateManager();
+        var root = CreateTempRoot();
+        var original = Environment.CurrentDirectory;
+        try
+        {
+            var other = Directory.CreateDirectory(Path.Combine(root, "other"));
+            var project = Path.Combine(root, "App.csproj");
+            var duplicate = Path.Combine(other.FullName, "App.csproj");
+            const string Source = """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+                </Project>
+                """;
+            File.WriteAllText(project, Source);
+            File.WriteAllText(duplicate, Source);
+            Environment.CurrentDirectory = other.FullName;
+            var tool = new ProjectTools(manager, NullLogger<ProjectTools>.Instance);
+
+            await manager.LoadAsync(project);
+            var added = await tool.AddPackageReference("App.csproj", "Example", "1.0");
+            Assert.Contains("Added PackageReference", added, StringComparison.Ordinal);
+            Assert.Contains("Include=\"Example\"", File.ReadAllText(project), StringComparison.Ordinal);
+            Assert.Equal(Source, File.ReadAllText(duplicate));
+            Assert.Null(manager.GetCurrentSolution());
+
+            File.Copy(project, duplicate, overwrite: true);
+            var duplicateBytes = File.ReadAllBytes(duplicate);
+            await manager.LoadAsync(project);
+            var props = Path.Combine(root, "Shared.props");
+            File.Copy(project, props);
+            var rejected = await tool.RemovePackageReference(props, "Example");
+            Assert.Contains("existing .csproj", rejected, StringComparison.Ordinal);
+            Assert.Equal(duplicateBytes, File.ReadAllBytes(props));
+            Assert.NotNull(manager.GetCurrentSolution());
+
+            var removed = await tool.RemovePackageReference("App.csproj", "Example");
+            Assert.Contains("Removed PackageReference", removed, StringComparison.Ordinal);
+            Assert.DoesNotContain("PackageReference", File.ReadAllText(project), StringComparison.Ordinal);
+            Assert.Equal(duplicateBytes, File.ReadAllBytes(duplicate));
+            Assert.Null(manager.GetCurrentSolution());
+        }
+        finally
+        {
+            Environment.CurrentDirectory = original;
+            await manager.ClearWorkspaceAsync();
             Directory.Delete(root, recursive: true);
         }
     }

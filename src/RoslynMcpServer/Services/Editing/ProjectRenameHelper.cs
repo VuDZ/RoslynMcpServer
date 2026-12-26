@@ -239,13 +239,12 @@ public static class ProjectRenameHelper
             }
         }
 
-        var completed = new List<string>();
+        // Once the directory moves, even an aborted rename must invalidate the old workspace.
+        Directory.Move(plan.OldDirectory, plan.NewDirectory);
+        var completed = new List<string> { $"Moved directory to `{plan.NewDirectory}`" };
         try
         {
-            // Edits already target the paths that will exist after the move.
-            Directory.Move(plan.OldDirectory, plan.NewDirectory);
             inputSession?.NoteDirectoryRename(plan.OldDirectory, plan.NewDirectory, affectsMembership: true);
-            completed.Add($"Moved directory to `{plan.NewDirectory}`");
 
             var movedCsproj = Path.Combine(plan.NewDirectory, plan.OldProjectFileName);
             if (!string.Equals(plan.OldProjectFileName, plan.NewProjectFileName, PathComparison))
@@ -308,23 +307,18 @@ public static class ProjectRenameHelper
         catch (Exception ex)
         {
             var sb = new StringBuilder();
+            sb.AppendLine("Failed:");
             sb.AppendLine("### Partial failure — rename aborted mid-apply");
             sb.AppendLine(ex.Message);
             sb.AppendLine();
             sb.AppendLine("### Completed before failure");
-            if (completed.Count == 0)
+            foreach (var step in completed)
             {
-                sb.AppendLine("- (none)");
-            }
-            else
-            {
-                foreach (var c in completed)
-                {
-                    sb.AppendLine($"- {c}");
-                }
+                sb.AppendLine($"- {step}");
             }
 
-            throw new InvalidOperationException(sb.ToString().TrimEnd(), ex);
+            sb.AppendLine("Review the changes on disk and repair the partial rename before reloading.");
+            return (sb.ToString().TrimEnd(), false);
         }
     }
 

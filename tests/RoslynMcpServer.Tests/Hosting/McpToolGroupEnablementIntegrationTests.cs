@@ -13,8 +13,61 @@ using Xunit;
 
 namespace RoslynMcpServer.Tests.Hosting;
 
+[Collection("NavigationOverflowStore")]
 public sealed class McpToolGroupEnablementIntegrationTests
 {
+    [Theory]
+    [InlineData("find_usages")]
+    [InlineData("find_implementations")]
+    public async Task Navigation_accepts_cursor_only_and_legacy_continuations_through_the_sdk(string name)
+    {
+        await using var session = await LiteSession.StartAsync(McpInitializeHandshake.ProtocolVersion, new McpClientHandlers());
+        if (name == "find_implementations")
+        {
+            var enable = await session.Client.CallToolAsync(
+                "enable_tool_group",
+                new Dictionary<string, object?> { ["group"] = "navigation" },
+                cancellationToken: session.Token);
+            Assert.False(enable.IsError ?? false);
+        }
+
+        var tools = await session.Client.ListToolsAsync(cancellationToken: session.Token);
+        var schema = Assert.Single(tools, tool => tool.Name == name).JsonSchema;
+        if (schema.TryGetProperty("required", out var required))
+        {
+            Assert.DoesNotContain("symbolName", required.EnumerateArray().Select(property => property.GetString()));
+        }
+
+        var arguments = new Dictionary<string, object?>();
+        var missing = await CallAsync();
+        Assert.Contains("provide `symbolName`", missing, StringComparison.Ordinal);
+        Assert.Contains("`overflowCursor`", missing, StringComparison.Ordinal);
+
+        // A stored result must be readable even with no workspace available for a new search.
+        var first = new string('x', NavigationOverflowStore.ChunkChars);
+        var cursor = NavigationOverflowStore.TryStore(first + "last").CursorId;
+        Assert.NotNull(cursor);
+        arguments["overflowCursor"] = cursor;
+        var page = await CallAsync();
+        Assert.Contains(first, page, StringComparison.Ordinal);
+        Assert.Contains(cursor, page, StringComparison.Ordinal);
+
+        arguments["symbolName"] = "Demo.Widget";
+        var last = await CallAsync();
+        Assert.Contains("last", last, StringComparison.Ordinal);
+        Assert.Contains("Overflow exhausted", last, StringComparison.Ordinal);
+
+        arguments.Remove("symbolName");
+        Assert.Contains("unknown or expired", await CallAsync(), StringComparison.Ordinal);
+
+        async Task<string> CallAsync()
+        {
+            var result = await session.Client.CallToolAsync(name, arguments, cancellationToken: session.Token);
+            Assert.False(result.IsError ?? false);
+            return ReadText(result);
+        }
+    }
+
     [Fact]
     public async Task Initialize_handshake_receives_one_tools_list_changed_without_listen()
     {

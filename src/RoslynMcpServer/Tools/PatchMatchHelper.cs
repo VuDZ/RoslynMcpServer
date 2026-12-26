@@ -107,26 +107,6 @@ internal static class PatchMatchHelper
         return result.Append(tail).ToString();
     }
 
-    /// <summary>
-    /// Builds a short diagnostic for logs when a patch could not be applied.
-    /// </summary>
-    public static string BuildPatchFailureDiagnostic(string oldNormalized, int maxSnippetChars = 400)
-    {
-        var tokens = Regex.Split(oldNormalized, @"\s+", RegexOptions.CultureInvariant)
-            .Where(static t => t.Length > 0)
-            .ToArray();
-
-        var head = oldNormalized.Length <= maxSnippetChars
-            ? oldNormalized
-            : oldNormalized[..maxSnippetChars] + "…";
-
-        var previewTokens = tokens.Length <= 8
-            ? string.Join(" | ", tokens)
-            : string.Join(" | ", tokens.Take(8)) + " | …";
-
-        return $"oldLength={oldNormalized.Length}, tokenCount={tokens.Length}, tokens(head)=[{previewTokens}], snippet={head}";
-    }
-
     private static (int Start, int End)? FindNextMatch(
         string sourceNormalized,
         string oldNormalized,

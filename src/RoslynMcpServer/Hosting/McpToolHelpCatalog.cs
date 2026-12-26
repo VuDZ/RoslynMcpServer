@@ -6,6 +6,16 @@ namespace RoslynMcpServer.Hosting;
 /// </summary>
 public static class McpToolHelpCatalog
 {
+    private const string NavigationListingHelp =
+        " Set preview=true for up to 400 source characters per location (defaults to RoslynMcp.jsonc preview or false). "
+        + "maxResults limits the first page to 1–500 entries (default 50 unless overridden by ROSLYN_MCP_MAX_RESULTS or configuration). "
+        + "If results are incomplete, pass only overflowCursor to the same tool for each stored chunk. "
+        + "Cursors expire after 30 minutes or earlier on eviction. Narrow the search if the remainder is too large to store.";
+
+    private const string ProjectEditHelp =
+        " Relative project paths resolve from the loaded workspace directory, or the process working directory when no workspace is loaded. "
+        + "After a disk edit, check the workspace cleanup status and call load_workspace before further analysis.";
+
     private const string LogPageHelp =
         " Filtering precedes the tail. For older text, repeat the same file and filter with logCursor. "
         + "Pages contain up to 65,536 UTF-16 code units plus a continuation notice. Restart after log rotation.";
@@ -26,15 +36,15 @@ public static class McpToolHelpCatalog
     public static string BuildServerInstructions(McpToolSurface surface)
     {
         const string search =
-            "For C# and .NET, use Roslyn before grep or delegation. "
-            + "If tools are deferred, search for the exact tool name, e.g. find_usages, instead of listing the catalog. "
-            + "Use find_symbol_definition for declarations, find_usages for references and search_code for literal text. "
-            + "No workspace? Call load_workspace and retry.";
+            "For C# and .NET use find_symbol_definition for declarations, find_usages for references and search_code for literal text. "
+            + "If tools are deferred, search for the exact tool name. "
+            + "No workspace? Call load_workspace only for trusted projects and retry. "
+            + "Check warnings and overflowCursor for incomplete results.";
         var navigation = surface.RegisteredTools.Any(tool => tool.Group == McpToolGroups.Navigation)
-            ? " Use find_symbol_references for positions, find_implementations for subtypes and get_call_graph for callers."
-            : " For implementations and call graphs, enable the navigation group.";
+            ? " Use find_symbol_references for positions (filePath+line+column), find_implementations for subtypes and get_call_graph for callers."
+            : " For references by position (filePath+line+column), implementations and call graphs, enable the navigation group.";
         var discovery = surface.Profile == McpToolProfileOptions.LiteProfile
-            ? " In lite, use list_tool_groups and enable_tool_group to add missing tools."
+            ? " In lite, use list_tool_groups and enable_tool_group for missing tools."
             : string.Empty;
         return search + navigation + discovery;
     }
@@ -117,30 +127,46 @@ public static class McpToolHelpCatalog
             },
             ["find_symbol_definition"] = new()
             {
-                Prerequisites = "Requires load_workspace.",
-                Workflow = "Omit filePath for solution-wide name search (case-insensitive). Pass filePath without line to select the single declaration in that file. For a position, pass filePath+line with either a 1-based column or a symbolName matching exactly one identifier on that line. For linked files, pass project (exact name or project file path) to select a binding when contexts differ. For solution-wide searches, symbolKind accepts type, method, property, field or event. Shared declarations list their projects together. Optional preview appends source text (max 400 chars; config preview, else false). Optional maxResults/overflowCursor (default 50 or ROSLYN_MCP_MAX_RESULTS, 1–500).",
-                Pitfalls = "File without line is case-sensitive; several declarations → error listing FQN and identifier line:column (no silent first). Solution-wide name search stays case-insensitive. line without filePath is an error. Unsaved buffers are ignored. Over maxResults: pass overflowCursor for the next chunk (remainder not dropped).",
+                Prerequisites = "A new search requires load_workspace.",
+                Workflow = "Search source declarations by simple name (case-insensitive) or exact FQN (Namespace.Type or Namespace.Type.Member). "
+                    + "For solution-wide searches, filter by symbolKind (type, method, property, field or event). Linked declarations list their projects together. "
+                    + "With filePath, use a unique declaration name (case-sensitive) or a position. "
+                    + "Pass line and column (1-based), or line and a symbolName matching exactly one identifier on that line. Use project to choose a linked context. "
+                    + "Preview shows each declaration line." + NavigationListingHelp,
+                Pitfalls = "A name search excludes metadata. A bound position can identify a symbol without source. "
+                    + "For references to that symbol use find_symbol_references at the same position. Unsaved buffers are ignored.",
                 RelatedTools = ["find_usages", "find_symbol_references", "search_code"],
             },
             ["find_usages"] = new()
             {
-                Prerequisites = "Requires load_workspace.",
-                Workflow = "Name-based alias of find_symbol_references without filePath. Simple name or exact FQN; every matching declaration group is listed (no primary pick). Optional maxResults/preview/overflowCursor.",
-                Pitfalls = "Not for interface/base hierarchy. Over maxResults stores remainder behind overflowCursor (not silent drop). FQN miss lists candidates and does not fall back to simple name.",
+                Prerequisites = "A new search requires load_workspace.",
+                Workflow = "Name-based alias of find_symbol_references. Pass symbolName for a new search. "
+                    + "A simple name (case-insensitive) or exact FQN selects source declarations only. All matching groups are listed. "
+                    + "Preview shows reference lines." + NavigationListingHelp,
+                Pitfalls = "An FQN miss never falls back to simple name. For metadata, use find_symbol_references with filePath, line and column at a bound use. "
+                    + "Unbound calls may be missing. Check get_diagnostics_for_file and compare search_code. For subtypes use find_implementations.",
                 RelatedTools = ["find_symbol_definition", "find_symbol_references", "find_implementations"],
             },
             ["find_symbol_references"] = new()
             {
-                Prerequisites = "Requires load_workspace.",
-                Workflow = "Omit filePath for solution-wide name/FQN search (case-insensitive). Pass filePath without line to select the single declaration in that file (case-sensitive). For a position, pass filePath+line with either a 1-based column or a symbolName matching exactly one identifier on that line. For linked files, pass project (exact name or project file path) to select a binding when contexts differ. Optional maxResults/preview/overflowCursor. Optional directOnly (default false) with filePath filters class virtual/abstract/override calls to direct receivers.",
-                Pitfalls = "File without line: several declarations → error listing FQN and identifier line:column (no silent first). directOnly: true without filePath is an error. FQN miss lists candidates and does not fall back to simple name. Overloads on one type share a group. Separate source types with the same FQN have distinct groups. Linked references share one row per source span within each group. Unbound calls or attributes can be missing even if their arguments bind. Check get_diagnostics_for_file on the caller and compare search_code. Over maxResults: pass overflowCursor for the next chunk.",
+                Prerequisites = "A new search requires load_workspace.",
+                Workflow = "Use filePath, line and column (1-based) at a bound use for metadata references or a specific overload. "
+                    + "You can omit column if symbolName matches exactly one identifier on that line. Use project to choose a linked context. "
+                    + "Without line, select a unique declaration in the file (case-sensitive). Without filePath, search source declarations by simple name (case-insensitive) or exact FQN. "
+                    + "With filePath, directOnly=true filters virtual, abstract or override calls to direct receivers. Preview shows reference lines." + NavigationListingHelp,
+                Pitfalls = "An FQN miss never falls back to simple name. Overloads on one type share a group. Separate source types with the same FQN have distinct groups. "
+                    + "Linked references share one row per source span within each group. Unbound calls or attributes can be missing even if their arguments bind. "
+                    + "Check get_diagnostics_for_file on the caller and compare search_code.",
                 RelatedTools = ["find_usages", "find_symbol_definition"],
             },
             ["find_implementations"] = new()
             {
-                Prerequisites = "Requires load_workspace.",
-                Workflow = "Find implementing types, derived interfaces and subclasses. Use transitive=false for direct relationships. Linked declarations list their projects. Short names list a section per base and the summary counts distinct related types. Copy the qualified name from the section, including type parameters, to select that base. Transitive by default. Optional maxResults/preview/overflowCursor.",
-                Pitfalls = "Do not use find_usages or text search. A qualified name without type parameters prefers the non-generic declaration or matches an unambiguous generic declaration. A qualified-name miss lists candidates. Over maxResults stores the remainder behind overflowCursor.",
+                Prerequisites = "A new search requires load_workspace.",
+                Workflow = "Pass symbolName of a source type for a new search. Find implementing types, derived interfaces and subclasses. "
+                    + "Use transitive=false for direct relationships. Linked declarations list their projects. Short names list a section per base. "
+                    + "Copy the qualified name from the section, including type parameters, to select that base. Preview shows the first source location of each related type." + NavigationListingHelp,
+                Pitfalls = "A qualified name without type parameters prefers the non-generic declaration or matches an unambiguous generic declaration. "
+                    + "A qualified-name miss lists candidates when available. With several bases, maxResults counts section lines as well as result lines.",
                 RelatedTools = ["find_usages", "find_symbol_definition"],
             },
             ["get_call_graph"] = new()
@@ -315,8 +341,10 @@ public static class McpToolHelpCatalog
             ["rename_symbol"] = new()
             {
                 Prerequisites = "Requires load_workspace.",
-                Workflow = "previewOnly=true default. Overloads: pass line+column together.",
-                Pitfalls = "previewOnly=true default; false writes via write boundary. Folders: rename_project.",
+                Workflow = "Pass line and column together to select an overload. scope=project (default) limits changes to the selected project. "
+                    + "Use scope=solution for changes across projects. previewOnly=true (default) shows proposed edits, including the declaration when in scope, without writing.",
+                Pitfalls = "Preview is capped at 100 edits and 16,000 characters. With previewOnly=false the server recalculates changes and checks the original file versions on disk before writing. "
+                    + "Writes can be partial. Check the report before retrying. To rename a project use rename_project.",
                 RelatedTools = ["rename_project", "find_symbol_references"],
             },
             ["generate_test_method_stub"] = new()
@@ -369,12 +397,12 @@ public static class McpToolHelpCatalog
             },
             ["add_package_reference"] = new()
             {
-                Workflow = "Verify id/version with search_nuget_registry first. Call load_workspace after because the in-memory workspace is cleared.",
+                Workflow = "Verify id/version with search_nuget_registry first." + ProjectEditHelp,
                 RelatedTools = ["search_nuget_registry", "remove_package_reference"],
             },
             ["remove_package_reference"] = new()
             {
-                Workflow = "Call load_workspace after because the in-memory workspace is cleared.",
+                Workflow = "Pass the project file and the package ID." + ProjectEditHelp,
                 RelatedTools = ["add_package_reference"],
             },
             ["list_projects"] = new()

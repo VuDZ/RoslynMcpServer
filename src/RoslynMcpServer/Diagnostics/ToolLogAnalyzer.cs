@@ -57,13 +57,7 @@ public static class ToolLogAnalyzer
             return "status=error";
         }
 
-        var firstLine = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim();
-        if (firstLine is { Length: > 80 })
-        {
-            firstLine = firstLine[..77] + "...";
-        }
-
-        return string.IsNullOrEmpty(firstLine) ? "status=ok" : $"status=ok | {firstLine}";
+        return "status=ok";
     }
 
     public static IReadOnlyList<string> ExtractHighlightLines(string text, int maxLines = 30)

@@ -31,6 +31,21 @@ public sealed class NavigationPositionTests
         Assert.Contains("exactly one identifier", description, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Bound_metadata_symbol_points_to_reference_search_at_the_same_position()
+    {
+        using var workspace = new AdhocWorkspace();
+        var (symbol, _, error) = await ResolveMarkedNameAsync(workspace, "class Test { System.$$String field; }");
+
+        Assert.Null(error);
+        Assert.NotNull(symbol);
+        Assert.True(symbol.Locations.All(location => location.IsInMetadata));
+        var result = DefinitionLocationFormatter.FormatNoSourceLocations(symbol);
+        Assert.Contains("Full name: System.String", result, StringComparison.Ordinal);
+        Assert.Contains("no in-source locations", result, StringComparison.Ordinal);
+        Assert.Contains("`find_symbol_references` with the same `filePath`, `line` and `column`", result, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("Receiver", "item.$$Missing()")]
     [InlineData("Receiver", "Wrap(item.$$Missing())")]

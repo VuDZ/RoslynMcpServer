@@ -21,7 +21,7 @@ There are **55** registered tools in the default `full` profile (see list below)
 
 ### Choosing a search tool
 
-Use Roslyn for C# symbols before grep or delegation. Both profiles include `find_symbol_definition` for declarations and `find_usages` for uses by name. Use `search_code` for strings, comments and regular expressions on disk, even without a loaded workspace.
+Both profiles include `find_symbol_definition` for declarations and `find_usages` for uses by name. Use `search_code` for strings, comments and regular expressions on disk, even without a loaded workspace.
 
 The `navigation` group adds `find_symbol_references` for a known source position, `find_implementations` for interface implementations and derived types, and `get_call_graph` for callers and callees. In `lite`, use `enable_tool_group` with `group=navigation` if needed.
 
@@ -46,11 +46,13 @@ With `require-solution: true`, load a `.sln` or `.slnx`. With the default `false
 
 Even with `briefOutput=true`, Workspace health warns about C# projects with no metadata references or missing core types in those references. It lists up to five examples. Semantic searches can miss usages in this state. Check targeting packs and restore dependencies using the repository’s build system. To inspect one project, call `get_project_graph` with `includeMetadataReferences=true` and `includeCompilationHealth=true`.
 
-**Analyzer shadow-copy activation and side effects:** this flag is opt-in; the MCP client and agent do not enable it automatically. Add a conditional rule to the target repository's `AGENTS.md` when that repository uses in-solution analyzer/generator projects with a custom `OutputPath`. Enabling it copies versioned analyzer DLL/PDB files under the OS temp `v2-main-only/` namespace and re-applies the in-memory overlay after workspace document updates, adding some disk I/O and CPU. Activation is session-sticky: cached `false`/omitted preserves an already-active overlay and does not refresh analyzer files; use `reset_workspace` then load without the flag to disable. Old generations (including leftover timestamp directories) are not cleaned automatically and can accumulate; `reset_workspace` does not delete them. The real `.csproj` and analyzer build output are not modified; on the supported overlay paths the MCP process locks the shadow copy, not the real output. Path resolution and this anti-lock workaround are independent. `find_symbol_definition` by a generator-emitted type name remains a Roslyn limitation, not a failed overlay.
+**Analyzer shadow-copy activation and side effects:** this flag is opt-in; the MCP client and agent do not enable it automatically. For in-solution analyzers or generators with a custom `OutputPath`, pass `shadowCopyInSolutionAnalyzers=true` to `load_workspace` to enable it. Repository rules are optional. Enabling it copies versioned analyzer DLL/PDB files under the OS temp `v2-main-only/` namespace and re-applies the in-memory overlay after workspace document updates, adding some disk I/O and CPU. Activation is session-sticky: cached `false`/omitted preserves an already-active overlay and does not refresh analyzer files; use `reset_workspace` then load without the flag to disable. Old generations (including leftover timestamp directories) are not cleaned automatically and can accumulate; `reset_workspace` does not delete them. The real `.csproj` and analyzer build output are not modified; on the supported overlay paths the MCP process locks the shadow copy, not the real output. Path resolution and this anti-lock workaround are independent. `find_symbol_definition` by a generator-emitted type name remains a Roslyn limitation, not a failed overlay.
 
 **Atomic anti-lock boundary (U-ARB-04):** physical load/cache lookup, opt-in prepare, execution gate, and final snapshot publication are one serialized manager operation. Production semantic readers wait for this boundary (`GetPublishedSolutionAsync` / `FindDocumentAsync`) and never compile an intermediate raw analyzer reference. `GetCurrentSolution()` returns only the published snapshot. If opt-in entered first, a concurrent semantic request receives the shadow overlay; prepare failure/cancellation on a new session publishes only a fail-closed snapshot and does not later re-publish confirmed real refs. A semantic operation completed before later enablement remains an honest no-overlay operation and can make the identity gate require a process restart. See the [evidence](archive/analyzer-shadow-copy-improvements/v2/u-arb-04-load-boundary-evidence.md), [decision](archive/analyzer-shadow-copy-improvements/v2/u-arb-04-decision.md), and [implementation specification](archive/analyzer-shadow-copy-improvements/v2/u-arb-04-atomic-load-prepare.md).
 
 **Behavior:** Host abort mid-load returns **Workspace Load Cancelled (client abort)** (raise MCP tool timeout; not an MSBuild failure). After a successful load, **saved** `.cs` files are watched and applied before symbol search (unsaved buffers ignored). A changed `.csproj`/`.sln`/`Directory.Build.props` skips the next `load_workspace` cache. NuGet restore warnings (`NU1701` TFM compat, audit, prune) and design-time MSBuild warnings (ASP.NET/SDK deprecation such as `IncludeOpenAPIAnalyzers`/`ASPDEPR007`, processor-architecture mismatch, analyzer project without metadata) are shown as warnings and do not fail load even when wrapped as `Msbuild failed when processing the file`; true MSBuild/SDK errors (`error NU|MSB|NETSDK`) still do. Empty `TargetFramework` (`ResolvePackageAssets`) is a dedicated failure — retry with the IDE solution config, or the `.sln` is Bazel-generated and not MSBuild-evaluable. Missing `Compile` target (CrossTargeting outer build) is a dedicated failure — retry with `targetFramework` from the report / `Directory.Build.props`; `dotnet build` can still succeed. VS 2026 / MSBuild 18 BuildHost crash (`XMakeElements`) is a dedicated failure — **not** `MCP_MSBUILD_SDK_MISMATCH`; use MCP 1.0.35+ or load a single SDK-style `.csproj`.
+
+If a path is rejected, the previous workspace may remain active. Check the reported target and retry `load_workspace` with the intended path before the next semantic query.
 </details>
 
 <details>
@@ -191,6 +193,8 @@ Each compiler diagnostic includes severity, **line**, **column**, an ID such as 
 - `directOnly: bool = false` — when true (requires `filePath`), for a class virtual/abstract/override method keep only direct-receiver calls; default false returns the same points and may add one virtual-dispatch note. Cross-project source/metadata types match by full name.
 - `project: string? = null` — Select a project containing `filePath` by exact name or project file path. For a linked file, an unqualified position lookup checks the project contexts. If the position binds to different symbols, select one of the reported projects.
 
+Name and FQN lookup use source declarations. For a library type, locate a bound use in source and pass its `filePath`, `line` and `column`. A missing source declaration does not rule out references.
+
 **Behavior:** File without line covers class/struct/record/interface/enum/method/ctor/dtor/property/event/field (not operator/indexer/local function). Several matches → error listing FQN and identifier `line:column` (no silent first). Locations beyond `maxResults` are stored in-process behind a cursor (not silent drop; not a host `%Temp%` path). Unknown/expired cursor → human error. The server applies `directOnly` before grouping linked references by physical file and span within each group. Paging follows grouping. Overloads on one type share a group. Separate source types with the same fully qualified name have distinct groups. A linked call can appear in both when it binds differently across projects. Roslyn can miss unbound calls, including extension methods on unresolved types. Use `search_code` to locate a possible call. Pass its file and `line` to `get_diagnostics_for_file` to check compiler errors and conditional compilation. A line inside an inactive `#if` branch can match text without contributing a semantic reference.
 
 For `[Register(Lifetime.Shared)]`, Roslyn can bind `Lifetime` while the caller lacks a reference needed for `System.Attribute`. The reference list includes only bound applications. Check the position of `Register` with `find_symbol_definition` or `find_symbol_references`. Failed lookups show Roslyn's candidate reason when available and up to five distinct compiler error codes at the identifier. For example, `NotAnAttributeType` with `CS0012` warrants checking the project's framework references.
@@ -220,7 +224,7 @@ Optional `preview: bool?` appends each definition's source line (up to 400 chara
 <summary><code>find_usages</code> — Solution-wide references for a declared name (<code>path:line:col</code>; optional preview / overflow).</summary>
 
 **Parameters:**
-- `symbolName: string` — simple name or exact FQN (same rules as `find_symbol_references` without `filePath`).
+- `symbolName: string?` — simple name or exact FQN (same rules as `find_symbol_references` without `filePath`). For continuation, `overflowCursor` alone is sufficient.
 - `maxResults: int?` — listing cap 1–500. Omit → 50, else `ROSLYN_MCP_MAX_RESULTS`, else `RoslynMcp.jsonc` `max-results`; an explicit argument wins
 - `preview: bool? = null` — when true, append the source line (truncated at 400 chars). Omit → `RoslynMcp.jsonc` `preview`, else false
 - `overflowCursor: string?` — next in-memory overflow chunk; does not start a new search
@@ -232,7 +236,7 @@ Optional `preview: bool?` appends each definition's source line (up to 400 chara
 <summary><code>find_implementations</code> — Find implementing types, derived interfaces and subclasses.</summary>
 
 **Parameters:**
-- `symbolName: string` — interface or base class name. A short name returns a section per matching base. Copy the qualified name from a section to select that base, for example `Demo.IProvider<T>` or `global::IProvider`
+- `symbolName: string?` — interface or base class name. A short name returns a section per matching base. Copy the qualified name from a section to select that base, for example `Demo.IProvider<T>` or `global::IProvider`. For continuation, `overflowCursor` alone is sufficient.
 - `transitive: bool = true` — when `true`, includes indirect implementations / derived types in the hierarchy
 - `maxResults: int?` — listing cap 1–500. Omit → 50, else `ROSLYN_MCP_MAX_RESULTS`, else `RoslynMcp.jsonc` `max-results`; an explicit argument wins
 - `preview: bool? = null` — when true, append the source line (truncated at 400 chars). Omit → `RoslynMcp.jsonc` `preview`, else `path:line:col` only
@@ -503,12 +507,16 @@ At least one of `className` or `methodName` is required. The tool builds a VSTes
 
 Verify id/version with `search_nuget_registry` first. Clears workspace cache — call `load_workspace` after.
 
+Relative `.csproj` paths resolve against the loaded solution or project directory, otherwise the process working directory. If cleanup fails, check the change on disk before retrying.
+
 </details>
 
 <details>
 <summary><code>remove_package_reference</code> — Remove PackageReference from .csproj.</summary>
 
 **Parameters:** `projectPath: string`, `packageId: string`
+
+Relative `.csproj` paths resolve against the loaded solution or project directory, otherwise the process working directory. If cleanup fails, check the change on disk before retrying.
 
 </details>
 
@@ -672,6 +680,8 @@ Page limits and order follow `read_log_tail`.
 - `column: int?` — optional 1-based column; must be passed together with `line`
 
 **Scope:** C# symbols only (types/members/namespaces as symbols). For project folder / `.csproj` / solution graph use `rename_project`. For README files, rules and URLs, locate the text with `search_code` and edit it directly.
+
+Preview shows up to 100 text edits and 16,000 characters, including the declaration when in scope. Applying recomputes the edits. On a conflict, review the changed source and the list of saved paths before retrying. Multiple files are not saved as one transaction.
 
 **Behavior:** Without position, several same-named declarations in the file is an error (FQN + line:column) and nothing is written. With `line`+`column`, resolves a declaration or usage in that file. Persist goes through the same write boundary as `apply_code_fix`. Unsupported analyzer-reference diffs are rejected before writes. Partial save reports Status, Reason, and known saved paths — not full success of the rename. Preview remains the default.
 </details>

@@ -19,7 +19,7 @@
 
 ### Как выбрать инструмент поиска
 
-Для символов C# начните с Roslyn, прежде чем запускать grep или поручать поиск другому агенту. В обоих профилях `find_symbol_definition` ищет объявления, а `find_usages` — использования по имени. Для строк, комментариев и регулярных выражений есть `search_code`. Он читает файлы с диска и работает даже без загруженного решения.
+В обоих профилях `find_symbol_definition` ищет объявления, а `find_usages` — использования по имени. Для строк, комментариев и регулярных выражений есть `search_code`. Он читает файлы с диска и работает даже без загруженного решения.
 
 Группа `navigation` добавляет `find_symbol_references` для поиска ссылок по позиции в исходном коде, `find_implementations` для реализаций интерфейса и наследников, а также `get_call_graph` для графа вызовов. В `lite` при необходимости вызовите `enable_tool_group` с `group=navigation`.
 
@@ -44,11 +44,13 @@
 
 Даже при `briefOutput=true` раздел Workspace health предупреждает о C#-проектах без ссылок на сборки или без базовых типов в этих ссылках. Он показывает до пяти примеров. В таком решении поиск использований может пропускать результаты. Проверьте установленные targeting packs и восстановите зависимости штатным способом для репозитория. Чтобы проверить конкретный проект, вызовите `get_project_graph` с `includeMetadataReferences=true` и `includeCompilationHealth=true`.
 
-**Активация и побочные эффекты analyzer shadow copy:** флаг opt-in; MCP-клиент и агент автоматически его не включают. Для репозитория с in-solution analyzer/generator и custom `OutputPath` добавьте условное правило в его `AGENTS.md`. При включении versioned DLL/PDB копируются в `v2-main-only/` под OS temp; overlay повторно применяется после обновлений документов. Активация session-sticky: cached `false`/omitted сохраняет уже активный overlay и не обновляет analyzer-файлы; отключение — `reset_workspace`, затем load без флага. Старые поколения (включая timestamp-каталоги) автоматически не очищаются; reset их не удаляет. Реальные `.csproj` и build output не изменяются; на поддержанных overlay-путях MCP-процесс блокирует shadow copy, а не real output. Path resolution и anti-lock независимы. `find_symbol_definition` по имени generated-типа — ограничение Roslyn, не отказ overlay.
+**Активация и побочные эффекты analyzer shadow copy:** флаг opt-in; MCP-клиент и агент автоматически его не включают. Если анализатор или генератор из решения использует нестандартный `OutputPath`, для включения передайте `shadowCopyInSolutionAnalyzers=true` при вызове `load_workspace`. Отдельное правило проекта необязательно. При включении versioned DLL/PDB копируются в `v2-main-only/` под OS temp; overlay повторно применяется после обновлений документов. Активация session-sticky: cached `false`/omitted сохраняет уже активный overlay и не обновляет analyzer-файлы; отключение — `reset_workspace`, затем load без флага. Старые поколения (включая timestamp-каталоги) автоматически не очищаются; reset их не удаляет. Реальные `.csproj` и build output не изменяются; на поддержанных overlay-путях MCP-процесс блокирует shadow copy, а не real output. Path resolution и anti-lock независимы. `find_symbol_definition` по имени generated-типа — ограничение Roslyn, не отказ overlay.
 
 **Atomic anti-lock boundary (U-ARB-04):** physical load/cache lookup, opt-in prepare, execution gate и публикация итогового snapshot выполняются как одна сериализованная manager-операция. Production semantic readers ждут эту boundary (`GetPublishedSolutionAsync` / `FindDocumentAsync`) и не компилируют промежуточные raw analyzer references. `GetCurrentSolution()` возвращает только опубликованный snapshot. Если opt-in вошёл первым, конкурентный semantic получает shadow overlay; prepare failure/cancellation новой сессии публикует только fail-closed snapshot и позже не возвращает confirmed real refs. Semantic, завершённый до более позднего enable, остаётся честной no-overlay операцией и может привести identity gate к restart-required. См. [evidence](archive/analyzer-shadow-copy-improvements/v2/u-arb-04-load-boundary-evidence.md), [решение](archive/analyzer-shadow-copy-improvements/v2/u-arb-04-decision.md) и [спецификацию реализации](archive/analyzer-shadow-copy-improvements/v2/u-arb-04-atomic-load-prepare.md).
 
 **Поведение:** abort хоста mid-load → **Workspace Load Cancelled (client abort)** (поднять MCP timeout; это не ошибка MSBuild). После успешного load **сохранённые** `.cs` вотчатся и подмешиваются в поиск символов (несохранённый буфер игнорируется). Смена `.csproj`/`.sln`/`Directory.Build.props` сбрасывает кэш следующего `load_workspace`. Предупреждения restore (`NU1701` TFM-compat, audit, prune) и design-time MSBuild (deprecation `IncludeOpenAPIAnalyzers`/ASPDEPR007, mismatch архитектуры, analyzer без metadata) не валят load даже в обёртке `Msbuild failed when processing the file`; настоящие ошибки MSBuild/SDK (`error NU|MSB|NETSDK`) — валят. Пустой `TargetFramework` (`ResolvePackageAssets`) — отдельный fail: повторить с IDE-конфигом или это Bazel-generated sln, который MSBuildWorkspace не открывает. Нет target `Compile` (outer CrossTargeting) — отдельный fail: повторить с `targetFramework` из отчёта / `Directory.Build.props`; `dotnet build` при этом может быть зелёным. Падение VS 2026 / MSBuild 18 BuildHost (`XMakeElements`) — отдельный fail, **не** `MCP_MSBUILD_SDK_MISMATCH`; нужен MCP 1.0.35+ или один SDK-style `.csproj`.
+
+При отклонении пути ранее загруженное решение может остаться активным. Проверьте указанную цель и повторите `load_workspace` с правильным путём до следующего семантического запроса.
 </details>
 
 <details>
@@ -189,6 +191,8 @@
 - `directOnly: bool = false` — при true (нужен `filePath`) для virtual/abstract/override метода класса оставляет только прямые вызовы; по умолчанию false — те же точки и при необходимости одна строка про virtual dispatch. Межпроектные source/metadata типы сравниваются по полному имени.
 - `project: string? = null` — Выберите один из проектов, содержащих `filePath`, по точному имени или пути к файлу проекта. При поиске по позиции в связанном файле без этого параметра проверяются контексты проектов. Если в одной позиции найдены разные символы, выберите проект из ответа.
 
+Поиск по имени или FQN использует объявления в исходниках. Для типа из библиотеки найдите обращение в коде и передайте `filePath`, `line` и `column` в точке, где Roslyn разрешает символ. Отсутствие исходного объявления не доказывает отсутствие ссылок.
+
 **Поведение:** файл без строки покрывает class/struct/record/interface/enum/method/ctor/dtor/property/event/field (не operator/indexer/local function). Несколько совпадений → ошибка со списком FQN и `строка:колонка` идентификатора (без тихого первого). Локации сверх `maxResults` хранятся в процессе за cursor (не тихая обрезка; не `%Temp%` на хосте). Неизвестный/истёкший cursor — человекочитаемая ошибка. Сервер применяет `directOnly`, объединяет совпадения из разных проектов по физическому пути и позиции внутри каждой группы, затем разбивает результат на страницы. Перегрузки одного типа остаются в одной группе. Разные типы с одинаковым полным именем получают отдельные группы. Общий вызов виден в обеих группах, если он связан с разными объявлениями в разных проектах. Roslyn может пропустить вызовы, в том числе методы расширения, если не удалось определить тип. Найдите возможный вызов через `search_code`. Передайте файл и номер строки `line` в `get_diagnostics_for_file`, чтобы проверить ошибки компиляции и условные директивы. Строка в неактивной ветке `#if` видна в тексте, но не даёт семантической ссылки.
 
 В выражении `[Register(Lifetime.Shared)]` Roslyn может связать `Lifetime`, даже если проекту не хватает ссылки на сборку с `System.Attribute`. В список попадут только связанные применения атрибута. Проверьте позицию `Register` через `find_symbol_definition` или `find_symbol_references`. При неудаче сервер выводит причину, если Roslyn её сообщил, и до пяти разных кодов ошибок компилятора на этом идентификаторе. Например, при сочетании `NotAnAttributeType` и `CS0012` стоит проверить ссылки проекта на платформу.
@@ -218,7 +222,7 @@
 <summary><code>find_usages</code> — Ссылки по всему solution (<code>path:line:col</code>; опционально preview / overflow).</summary>
 
 **Параметры:**
-- `symbolName: string` — простое имя или точный FQN (те же правила, что у `find_symbol_references` без `filePath`).
+- `symbolName: string?` — простое имя или точный FQN (те же правила, что у `find_symbol_references` без `filePath`). Для продолжения достаточно `overflowCursor`.
 - `maxResults: int?` — лимит списка (1–500). Пропуск → 50, иначе `ROSLYN_MCP_MAX_RESULTS`, иначе `max-results` из `RoslynMcp.jsonc`; явный аргумент важнее
 - `preview: bool? = null` — true: добавить текст строки исходника (до 400 символов). Пропуск → `preview` из `RoslynMcp.jsonc`, иначе false
 - `overflowCursor: string?` — следующий chunk in-memory overflow
@@ -230,7 +234,7 @@
 <summary><code>find_implementations</code> — Реализации интерфейса, производные интерфейсы и наследники класса.</summary>
 
 **Параметры:**
-- `symbolName: string` — имя интерфейса или базового класса. Короткое имя возвращает секцию для каждой совпавшей базы. Для выбора одной базы скопируйте её полное имя из секции, например `Demo.IProvider<T>` или `global::IProvider`
+- `symbolName: string?` — имя интерфейса или базового класса. Короткое имя возвращает секцию для каждой совпавшей базы. Для выбора одной базы скопируйте её полное имя из секции, например `Demo.IProvider<T>` или `global::IProvider`. Для продолжения достаточно `overflowCursor`.
 - `transitive: bool = true` — при `true` включает косвенные реализации / наследников по иерархии
 - `maxResults: int?` — лимит списка (1–500). Пропуск → 50, иначе `ROSLYN_MCP_MAX_RESULTS`, иначе `max-results` из `RoslynMcp.jsonc`; явный аргумент важнее
 - `preview: bool? = null` — true: добавить текст строки исходника (до 400 символов). Пропуск → `preview` из `RoslynMcp.jsonc`, иначе только `path:line:col`
@@ -492,12 +496,16 @@
 
 **Параметры:** `projectPath`, `packageId`, `version?`. Сначала `search_nuget_registry`. После — `load_workspace`.
 
+Относительный путь к `.csproj` отсчитывается от загруженного решения или проекта, иначе от текущего каталога процесса. При сбое очистки сверьте изменения на диске перед повтором.
+
 </details>
 
 <details>
 <summary><code>remove_package_reference</code> — Удалить PackageReference из .csproj.</summary>
 
 **Параметры:** `projectPath`, `packageId`
+
+Относительный путь к `.csproj` отсчитывается от загруженного решения или проекта, иначе от текущего каталога процесса. При сбое очистки сверьте изменения на диске перед повтором.
 
 </details>
 
@@ -659,6 +667,8 @@ Git определяет checkout по переданному файлу или 
 - `column: int?` — необязательная 1-based колонка; только вместе с `line`
 
 **Область:** только C# символы. Для папки проекта / `.csproj` / графа solution — `rename_project`. В README, правилах и URL найдите текст через `search_code` и отредактируйте его напрямую.
+
+Предпросмотр показывает до 100 правок и 16 000 символов, включая объявление, если оно входит в выбранную область. При применении сервер заново вычисляет изменения. При конфликте проверьте исходный файл и список уже сохранённых путей. Запись нескольких файлов не является единой транзакцией.
 
 **Поведение:** без позиции несколько одноимённых объявлений в файле — ошибка (FQN + line:column), запись на диск не выполняется. С `line`+`column` — объявление или использование в этом файле. Сохранение идёт через тот же write boundary, что и `apply_code_fix`. Неподдержанный analyzer-reference diff отклоняется до записи. Частичное сохранение сообщает Status, Reason и известные пути — это не полный успех rename. Предпросмотр по-прежнему по умолчанию.
 </details>

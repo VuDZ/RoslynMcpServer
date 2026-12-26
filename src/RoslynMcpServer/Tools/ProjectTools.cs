@@ -77,14 +77,13 @@ public sealed class ProjectTools
         try
         {
             var message = await ProjectFileHelper.AddPackageReferenceAsync(
-                    projectPath,
+                    _solutionManager.ResolvePathAgainstWorkspace(projectPath),
                     packageId,
                     version,
                     _solutionManager.WriteTrackedTextAsync,
                     cancellationToken)
                 .ConfigureAwait(false);
-            await _solutionManager.ClearWorkspaceAsync(cancellationToken).ConfigureAwait(false);
-            return ToolTelemetry.TraceAndReturn(toolName, message + " Call `load_workspace` to refresh Roslyn state.");
+            return await ClearWorkspaceAndReturnAsync(toolName, message, success: true).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -106,13 +105,12 @@ public sealed class ProjectTools
         try
         {
             var message = await ProjectFileHelper.RemovePackageReferenceAsync(
-                    projectPath,
+                    _solutionManager.ResolvePathAgainstWorkspace(projectPath),
                     packageId,
                     _solutionManager.WriteTrackedTextAsync,
                     cancellationToken)
                 .ConfigureAwait(false);
-            await _solutionManager.ClearWorkspaceAsync(cancellationToken).ConfigureAwait(false);
-            return ToolTelemetry.TraceAndReturn(toolName, message + " Call `load_workspace` to refresh Roslyn state.");
+            return await ClearWorkspaceAndReturnAsync(toolName, message, success: true).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -125,18 +123,25 @@ public sealed class ProjectTools
     {
         try
         {
+            // The change is already on disk. Client cancellation must not leave the old graph active.
             await _solutionManager.ClearWorkspaceAsync(CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            success = false;
-            _logger.LogWarning(ex, "ClearWorkspace after RenameProject failed");
+            _logger.LogWarning(ex, "ClearWorkspace after {ToolName} failed", toolName);
+            return ToolTelemetry.TraceFailureAndReturn(
+                toolName,
+                message + Environment.NewLine + Environment.NewLine
+                + $"Workspace cleanup failed: {ex.Message}" + Environment.NewLine
+                + "The workspace may be stale. Review the changes on disk, then call `reset_workspace` and `load_workspace`.");
         }
 
+        var guidance = toolName == nameof(RenameProject)
+            ? "Call `load_workspace` on the solution, then `run_dotnet_build`."
+            : "Call `load_workspace` to refresh Roslyn state.";
         return ToolTelemetry.TraceAndReturn(
             toolName,
-            message + Environment.NewLine + Environment.NewLine
-            + "Workspace cache cleared. Call `load_workspace` on the solution, then `run_dotnet_build`.",
+            message + Environment.NewLine + Environment.NewLine + "Workspace cache cleared. " + guidance,
             success);
     }
 }

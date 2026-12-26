@@ -8,7 +8,6 @@ using System.Text.Unicode;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.FindSymbols;
 using Microsoft.CodeAnalysis.Rename;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -582,7 +581,7 @@ public sealed class UtilityTools
                     continue;
                 }
 
-                _logger.LogWarning("SearchCode missing root: scanId={ScanId} root={RootDirectory}", session.Id, root);
+                _logger.LogWarning("SearchCode missing root: scanId={ScanId}", session.Id);
             }
 
             // A loaded snapshot can still point to readable linked sources after its project directory moves.
@@ -676,12 +675,7 @@ public sealed class UtilityTools
         }
         catch (Exception ex)
         {
-            _logger.LogError(
-                ex,
-                "SearchCode failed: scanId={ScanId} pattern={Pattern} directory={DirectoryPath}",
-                session?.Id,
-                pattern,
-                directoryPath);
+            _logger.LogError("SearchCode failed: scanId={ScanId} error={ExceptionType}", session?.Id, ex.GetType().Name);
             return ToolTelemetry.TraceFailureAndReturn(nameof(SearchCode), $"Error: {ex.Message}");
         }
     }
@@ -809,16 +803,7 @@ public sealed class UtilityTools
                 "Error: useRipgrep is enabled but rg was not found. Omit useRipgrep (or set it to false) to use the ordinary managed file walk.");
         }
 
-        _logger.LogInformation(
-            "SearchCode ripgrep started: scanId={ScanId} pattern={Pattern} roots={Roots} binary={Binary} useRegex={UseRegex} caseSensitive={CaseSensitive} maxResults={MaxResults} maxScanSeconds={MaxScanSeconds}",
-            session.Id,
-            pattern,
-            rootsDisplay,
-            binary,
-            useRegex,
-            caseSensitive,
-            resolvedMaxResults,
-            maxScanSeconds);
+        _logger.LogInformation("SearchCode ripgrep started: scanId={ScanId} roots={RootCount}", session.Id, session.Roots.Count);
 
         var run = await RipgrepRunner.RunAsync(
                 binary,
@@ -836,10 +821,8 @@ public sealed class UtilityTools
         // A limit or timeout can kill rg. Exit 2 still identifies a real error, including in an earlier batch.
         var failed = run.ExitCode == 2 || (run.ExitCode is not (0 or 1) && !run.MaxResultsReached && !run.TimedOut);
         _logger.LogInformation(
-            "SearchCode ripgrep completed: scanId={ScanId} pattern={Pattern} roots={Roots} matches={Matches} timedOut={TimedOut} cancelled={Cancelled} skippedRoots={SkippedRoots} skippedLinkedDirectories={SkippedLinkedDirectories} exit={ExitCode} elapsedMs={ElapsedMs}",
+            "SearchCode ripgrep completed: scanId={ScanId} matches={Matches} timedOut={TimedOut} cancelled={Cancelled} skippedRoots={SkippedRoots} skippedLinkedDirectories={SkippedLinkedDirectories} exit={ExitCode} elapsedMs={ElapsedMs}",
             session.Id,
-            pattern,
-            rootsDisplay,
             run.MatchingLines,
             run.TimedOut,
             run.Cancelled,
@@ -985,19 +968,7 @@ public sealed class UtilityTools
             }
         }
 
-        _logger.LogInformation(
-            "SearchCode started: scanId={ScanId} pattern={Pattern} roots={Roots} useRegex={UseRegex} caseSensitive={CaseSensitive} maxResults={MaxResults} maxScanSeconds={MaxScanSeconds}",
-            session.Id,
-            pattern,
-            rootsDisplay,
-            useRegex,
-            caseSensitive,
-            resolvedMaxResults,
-            maxScanSeconds);
-        _logger.LogInformation(
-            "SearchCode filter: scanId={ScanId} includeExtensions={IncludeExtensions}",
-            session.Id,
-            session.Filter.IncludeAll ? "*" : string.Join(",", session.Filter.Extensions.Order(StringComparer.OrdinalIgnoreCase)));
+        _logger.LogInformation("SearchCode started: scanId={ScanId} roots={RootCount}", session.Id, session.Roots.Count);
 
         var scan = new ManagedCodeSearch(
             _logger,
@@ -1007,10 +978,8 @@ public sealed class UtilityTools
         await scan.ScanAsync(cancellationToken).ConfigureAwait(false);
 
         _logger.LogInformation(
-            "SearchCode completed: scanId={ScanId} pattern={Pattern} roots={Roots} matches={Matches} scanned={FilesScanned} timedOut={TimedOut} fileErrors={FileErrors} directoryErrors={DirectoryErrors} directories={Directories} enumerated={FilesEnumerated} traversalMs={TraversalMs} readMs={ReadMs} elapsedMs={ElapsedMs}",
+            "SearchCode completed: scanId={ScanId} matches={Matches} scanned={FilesScanned} timedOut={TimedOut} fileErrors={FileErrors} directoryErrors={DirectoryErrors} directories={Directories} enumerated={FilesEnumerated} traversalMs={TraversalMs} readMs={ReadMs} elapsedMs={ElapsedMs}",
             session.Id,
-            pattern,
-            rootsDisplay,
             scan.MatchingLines,
             scan.FilesScanned,
             scan.TimedOut,
@@ -1171,9 +1140,9 @@ public sealed class UtilityTools
                     retrying: attempt > 0,
                     started,
                     cancellationToken);
-                if (result is not null)
+                if (result is { } patch)
                 {
-                    return ToolTelemetry.TraceAndReturn(nameof(ApplyPatch), result);
+                    return ToolTelemetry.TraceAndReturn(nameof(ApplyPatch), patch.Message, patch.Success);
                 }
             }
 
@@ -1181,15 +1150,12 @@ public sealed class UtilityTools
         }
         catch (OperationCanceledException)
         {
-            _logger.LogWarning(
-                "ApplyPatch cancelled file={FilePath} after {ElapsedMs}ms",
-                fullPath,
-                started.ElapsedMilliseconds);
+            _logger.LogWarning("ApplyPatch cancelled after {ElapsedMs}ms", started.ElapsedMilliseconds);
             return ToolTelemetry.TraceFailureAndReturn(nameof(ApplyPatch), "ApplyPatch was cancelled.");
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "ApplyPatch failed for {FilePath} after {ElapsedMs}ms", fullPath, started.ElapsedMilliseconds);
+            _logger.LogError("ApplyPatch failed after {ElapsedMs}ms with {ExceptionType}", started.ElapsedMilliseconds, ex.GetType().Name);
             return ToolTelemetry.TraceFailureAndReturn(nameof(ApplyPatch), $"Error: {ex.Message}");
         }
     }
@@ -1281,7 +1247,7 @@ public sealed class UtilityTools
                     string.IsNullOrWhiteSpace(filePath),
                     string.IsNullOrWhiteSpace(symbolName),
                     string.IsNullOrWhiteSpace(newName));
-                return ToolTelemetry.TraceFailureAndReturn(nameof(RenameSymbol), "Error: `filePath`, `symbolName`, and `newName` are required.");
+                return RenameResult("Error: `filePath`, `symbolName`, and `newName` are required.", success: false);
             }
 
             var normalizedScope = scope.Trim().ToLowerInvariant();
@@ -1293,7 +1259,7 @@ public sealed class UtilityTools
                     symbolName,
                     newName,
                     filePath);
-                return ToolTelemetry.TraceFailureAndReturn(nameof(RenameSymbol), "Error: `scope` must be either `project` or `solution`.");
+                return RenameResult("Error: `scope` must be either `project` or `solution`.", success: false);
             }
 
             var fullPath = _solutionManager.ResolvePathAgainstWorkspace(filePath);
@@ -1305,7 +1271,7 @@ public sealed class UtilityTools
                     symbolName,
                     newName,
                     filePath);
-                return ToolTelemetry.TraceFailureAndReturn(nameof(RenameSymbol), $"Error: Document not found in workspace: `{fullPath}`");
+                return RenameResult($"Error: Document not found in workspace: `{fullPath}`", success: false);
             }
 
             var publishedDocument = document;
@@ -1325,82 +1291,29 @@ public sealed class UtilityTools
                     newName,
                     filePath,
                     selectError);
-                return ToolTelemetry.TraceFailureAndReturn(nameof(RenameSymbol), selectError);
+                return RenameResult(selectError, success: false);
             }
 
             if (selection is null)
             {
-                return ToolTelemetry.TraceFailureAndReturn(nameof(RenameSymbol), $"Error: Symbol `{symbolName}` not found.");
-            }
-
-            var absolutePosition = selection.AbsolutePosition;
-            var selectedFqn = SymbolDeclarationResolver.GetSymbolFqn(selection.Symbol);
-
-            var (references, _) = await WorkspaceAnalyzerSanitizer.WithSanitizedRetryAsync(
-                async sol =>
-                {
-                    var mappedSymbol = await RemapRenameTargetAsync(
-                            sol,
-                            publishedDocument.Id,
-                            fullPath,
-                            symbolName,
-                            line,
-                            column,
-                            absolutePosition,
-                            cancellationToken)
-                        .ConfigureAwait(false);
-                    return await SymbolFinder.FindReferencesAsync(mappedSymbol, sol, cancellationToken)
-                        .ConfigureAwait(false);
-                },
-                () => _solutionManager.GetSanitizedPublishedSolution(),
-                searchSolution,
-                cancellationToken).ConfigureAwait(false);
-            var affectedLocations = references
-                .SelectMany(r => r.Locations)
-                .Where(l => l.Location.IsInSource)
-                .ToList();
-
-            var targetProjectId = publishedDocument.Project.Id;
-            if (normalizedScope == "project")
-            {
-                affectedLocations = affectedLocations
-                    .Where(l => l.Document.Project.Id == targetProjectId)
-                    .ToList();
-            }
-
-            if (previewOnly)
-            {
-                var preview = new StringBuilder();
-                preview.AppendLine($"Symbol: `{symbolName}` -> `{newName}`");
-                preview.AppendLine($"Target: `{selectedFqn}`");
-                preview.AppendLine($"Scope: {normalizedScope}");
-                preview.AppendLine($"Affected locations: {affectedLocations.Count}");
-                foreach (var location in affectedLocations.Take(100))
-                {
-                    var locLine = location.Location.GetLineSpan().StartLinePosition.Line + 1;
-                    preview.AppendLine($"- {location.Document.FilePath}:{locLine}");
-                }
-                if (affectedLocations.Count > 100)
-                {
-                    preview.AppendLine("[!] Showing first 100 locations only.");
-                }
-                return ToolTelemetry.TraceAndReturn(nameof(RenameSymbol), preview.ToString().TrimEnd());
+                return RenameResult($"Error: Symbol `{symbolName}` not found.", success: false);
             }
 
             var renameOptions = new SymbolRenameOptions();
             var (renamePair, _) = await WorkspaceAnalyzerSanitizer.WithSanitizedRetryAsync(
                 async sol =>
                 {
-                    var mappedSymbol = await RemapRenameTargetAsync(
+                    var mappedSymbol = ReferenceEquals(sol, document.Project.Solution)
+                        ? selection.Symbol
+                        : await RemapRenameTargetAsync(
                             sol,
                             publishedDocument.Id,
                             fullPath,
                             symbolName,
                             line,
                             column,
-                            absolutePosition,
-                            cancellationToken)
-                        .ConfigureAwait(false);
+                            selection.AbsolutePosition,
+                            cancellationToken).ConfigureAwait(false);
                     var renamed = await Renamer.RenameSymbolAsync(
                         sol,
                         mappedSymbol,
@@ -1413,35 +1326,21 @@ public sealed class UtilityTools
                 searchSolution,
                 cancellationToken).ConfigureAwait(false);
 
-            var sanitizedBase = renamePair.Base;
-            var renamedSolution = renamePair.Renamed;
-
-            if (normalizedScope == "project")
+            var persistSolution = await CopyDocumentTextChangesAsync(
+                renamePair.Base,
+                renamePair.Renamed,
+                publishedSolution,
+                normalizedScope == "project" ? publishedDocument.Project.Id : null,
+                cancellationToken).ConfigureAwait(false);
+            if (previewOnly)
             {
-                foreach (var project in renamedSolution.Projects.Where(p => p.Id != targetProjectId))
-                {
-                    foreach (var doc in project.Documents)
-                    {
-                        var originalDoc = sanitizedBase.GetDocument(doc.Id);
-                        if (originalDoc is null)
-                        {
-                            continue;
-                        }
-
-                        var originalText = await originalDoc.GetTextAsync(cancellationToken);
-                        renamedSolution = renamedSolution.WithDocumentText(doc.Id, originalText);
-                    }
-                }
-            }
-
-            var persistSolution = renamedSolution;
-            if (!ReferenceEquals(sanitizedBase, publishedSolution))
-            {
-                persistSolution = await CopyDocumentTextChangesAsync(
-                    sanitizedBase,
-                    renamedSolution,
-                    publishedSolution,
-                    cancellationToken).ConfigureAwait(false);
+                var preview = new StringBuilder();
+                preview.AppendLine($"Symbol: `{symbolName}` -> `{newName}`");
+                preview.AppendLine($"Target: `{SymbolDeclarationResolver.GetSymbolFqn(selection.Symbol)}`");
+                preview.AppendLine($"Scope: {normalizedScope}");
+                await AppendRenamePreviewAsync(preview, publishedDocument, persistSolution, cancellationToken)
+                    .ConfigureAwait(false);
+                return RenameResult(preview.ToString().TrimEnd(), success: true);
             }
 
             var write = await _solutionManager.ApplySolutionChangesToDiskAsync(
@@ -1450,23 +1349,23 @@ public sealed class UtilityTools
                 cancellationToken);
             if (!write.IsFullSuccess)
             {
-                return ToolTelemetry.TraceFailureAndReturn(
-                    nameof(RenameSymbol),
-                    write.FormatAdapterMessage($"Rename `{symbolName}` -> `{newName}` was not fully applied."));
+                return RenameResult(
+                    write.FormatAdapterMessage($"Rename `{symbolName}` -> `{newName}` was not fully applied."),
+                    success: false);
             }
 
-            return ToolTelemetry.TraceAndReturn(
-                nameof(RenameSymbol),
-                $"Rename applied: `{symbolName}` -> `{newName}`. Updated files: {write.SavedPaths.Count}.");
+            return RenameResult(
+                $"Rename applied: `{symbolName}` -> `{newName}`. Updated files: {write.SavedPaths.Count}.",
+                success: true);
         }
         catch (OperationCanceledException)
         {
-            return ToolTelemetry.TraceFailureAndReturn(nameof(RenameSymbol), "RenameSymbol was cancelled.");
+            return RenameResult("RenameSymbol was cancelled.", success: false);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "RenameSymbol failed for {SymbolName} in {FilePath}", symbolName, filePath);
-            return ToolTelemetry.TraceFailureAndReturn(nameof(RenameSymbol), $"Error: {ex.Message}");
+            return RenameResult($"Error: {ex.Message}", success: false);
         }
     }
 
@@ -1789,7 +1688,7 @@ public sealed class UtilityTools
 
     private const string PatchConflictMessage = "Error: Patch conflict: the file changed while it was being edited. Read it again before retrying.";
 
-    private async Task<string?> TryApplyPatchAsync(
+    private async Task<(string Message, bool Success)?> TryApplyPatchAsync(
         string fullPath,
         string oldNorm,
         string newNorm,
@@ -1801,17 +1700,11 @@ public sealed class UtilityTools
         var fragments = (oldNorm, newNorm);
         var source = await _solutionManager.ReadPatchSourceAsync(fullPath, fragments, cancellationToken);
         var sourceRaw = source.Text;
-        var newContainsOld = oldNorm.Length > 0
-            && newNorm.Contains(oldNorm, StringComparison.Ordinal);
-
         _logger.LogInformation(
-            "ApplyPatch start file={FilePath} oldLen={OldLen} newLen={NewLen} sourceLen={SourceLen} replaceAll={ReplaceAll} newContainsOld={NewContainsOld}",
-            fullPath,
+            "ApplyPatch start oldLen={OldLen} newLen={NewLen} sourceLen={SourceLen}",
             oldNorm.Length,
             newNorm.Length,
-            sourceRaw.Length,
-            replaceAll,
-            newContainsOld);
+            sourceRaw.Length);
 
         string? updatedRaw;
         var usedFlexible = false;
@@ -1831,39 +1724,28 @@ public sealed class UtilityTools
                 cancellationToken);
             if (!matched)
             {
-                _logger.LogWarning(
-                    "ApplyPatch: could not match oldString in {FilePath} ({ElapsedMs}ms). {Diagnostic}",
-                    fullPath,
-                    started.ElapsedMilliseconds,
-                    PatchMatchHelper.BuildPatchFailureDiagnostic(oldNorm));
-                ToolTelemetry.MarkUnsuccessful();
-                return retrying
+                _logger.LogWarning("ApplyPatch could not match oldString after {ElapsedMs}ms", started.ElapsedMilliseconds);
+                var message = retrying
                     ? PatchConflictMessage
                     : "Error: `oldString` was not found in the file (exact or whitespace-tolerant). Copy from read_file/read_file_range when possible.";
+                return (message, false);
             }
         }
-        catch (RegexMatchTimeoutException ex)
+        catch (RegexMatchTimeoutException)
         {
-            _logger.LogWarning(
-                ex,
-                "ApplyPatch: regex match timeout for {FilePath} ({ElapsedMs}ms). {Diagnostic}",
-                fullPath,
-                started.ElapsedMilliseconds,
-                PatchMatchHelper.BuildPatchFailureDiagnostic(oldNorm));
-            ToolTelemetry.MarkUnsuccessful();
-            return "Error: Patch match timed out; try a shorter or more specific `oldString`.";
+            _logger.LogWarning("ApplyPatch regex match timed out after {ElapsedMs}ms", started.ElapsedMilliseconds);
+            return ("Error: Patch match timed out; try a shorter or more specific `oldString`.", false);
         }
 
         _logger.LogInformation(
-            "ApplyPatch matched file={FilePath} replacements={ReplacementCount} usedFlexible={UsedFlexible} matchMs={ElapsedMs}",
-            fullPath,
+            "ApplyPatch matched replacements={ReplacementCount} usedFlexible={UsedFlexible} matchMs={ElapsedMs}",
             replacementCount,
             usedFlexible,
             started.ElapsedMilliseconds);
 
         if (string.Equals(sourceRaw, updatedRaw, StringComparison.Ordinal))
         {
-            return "No changes were applied.";
+            return ("No changes were applied.", true);
         }
 
         var write = await _solutionManager.TryApplyPatchTextAsync(
@@ -1880,34 +1762,105 @@ public sealed class UtilityTools
 
         if (!write.IsFullSuccess)
         {
-            ToolTelemetry.MarkUnsuccessful();
             var message = write.FormatAdapterMessage("Patch matched but workspace write was not fully applied.");
-            return write.Status == WorkspaceWriteStatus.Skipped
-                ? _solutionManager.WithDiskSyncNotes(message)
-                : message;
+            return (write.Status == WorkspaceWriteStatus.Skipped ? _solutionManager.WithDiskSyncNotes(message) : message, false);
         }
 
         var writeMs = started.ElapsedMilliseconds;
         _logger.LogInformation(
-            "ApplyPatch wrote file={FilePath} replacements={ReplacementCount} writeMs={WriteMs} workspaceMs={TotalMs}",
-            fullPath,
+            "ApplyPatch wrote replacements={ReplacementCount} writeMs={WriteMs} workspaceMs={TotalMs}",
             replacementCount,
             writeMs,
             started.ElapsedMilliseconds);
         var note = usedFlexible ? " (whitespace-tolerant match)" : string.Empty;
-        return $"Patch applied successfully to `{fullPath}` ({replacementCount} replacement(s)).{note}{write.EncodingNotice}";
+        return ($"Patch applied successfully to `{fullPath}` ({replacementCount} replacement(s)).{note}{write.EncodingNotice}", true);
+    }
+
+    private const int RenameOutputLimit = 16_000;
+
+    private static string RenameResult(string message, bool success)
+    {
+        const string Notice = "\n[!] Rename output truncated.";
+        if (message.Length > RenameOutputLimit)
+        {
+            var end = RenameOutputLimit - Notice.Length;
+            if (char.IsHighSurrogate(message[end - 1]))
+            {
+                end--;
+            }
+
+            message = message[..end] + Notice;
+        }
+
+        return ToolTelemetry.TraceAndReturn(nameof(RenameSymbol), message, success);
+    }
+
+    private static async Task AppendRenamePreviewAsync(
+        StringBuilder preview,
+        Document target,
+        Solution after,
+        CancellationToken cancellationToken)
+    {
+        const int LocationLimit = 100;
+        var before = target.Project.Solution;
+        var paths = new HashSet<string>(InputPathCanon.Comparer);
+        var details = new StringBuilder();
+        var count = 0;
+        var changedIds = after.GetChanges(before).GetProjectChanges()
+            .SelectMany(change => change.GetChangedDocuments(onlyGetDocumentsWithTextChanges: true))
+            .OrderByDescending(id => id == target.Id);
+        foreach (var id in changedIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var document = after.GetDocument(id)!;
+            if (document.FilePath is not { } path || paths.Contains(path))
+            {
+                continue;
+            }
+
+            var original = before.GetDocument(id)!;
+            var text = await original.GetTextAsync(cancellationToken).ConfigureAwait(false);
+            var changes = await document.GetTextChangesAsync(original, cancellationToken).ConfigureAwait(false);
+            foreach (var change in changes)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                paths.Add(path);
+                count++;
+                if (count > LocationLimit || details.Length >= RenameOutputLimit)
+                {
+                    continue;
+                }
+
+                var position = text.Lines.GetLinePosition(change.Span.Start);
+                details.Append($"- {path}:{position.Line + 1}:{position.Character + 1} ");
+                details.AppendLine($"`{text.ToString(change.Span)}` -> `{change.NewText}`");
+            }
+        }
+
+        preview.AppendLine($"Affected locations: {count} in {paths.Count} file(s)");
+        preview.Append(details);
+        if (count > LocationLimit)
+        {
+            preview.AppendLine($"[!] Preview truncated to the first {LocationLimit} changes.");
+        }
     }
 
     private static async Task<Solution> CopyDocumentTextChangesAsync(
         Solution fromBase,
         Solution fromNew,
         Solution onto,
+        ProjectId? targetProjectId,
         CancellationToken cancellationToken)
     {
         var result = onto;
         foreach (var projectChange in fromNew.GetChanges(fromBase).GetProjectChanges())
         {
-            foreach (var docId in projectChange.GetChangedDocuments())
+            if (targetProjectId is not null && projectChange.ProjectId != targetProjectId)
+            {
+                continue;
+            }
+
+            foreach (var docId in projectChange.GetChangedDocuments(onlyGetDocumentsWithTextChanges: true))
             {
                 var newDoc = fromNew.GetDocument(docId);
                 if (newDoc is null || result.GetDocument(docId) is null)

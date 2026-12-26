@@ -1,8 +1,19 @@
 # Changelog
 
-Tracks MCP tools relevant to [`AGENTS.md.sample`](AGENTS.md.sample) (copy into app repos as `AGENTS.md`). Current server version: see `RoslynMcpServer.csproj`.
+Agent-visible changes to RoslynMcpServer. See the [server project](src/RoslynMcpServer/RoslynMcpServer.csproj) for the current version.
 
 ### Unreleased
+
+#### 1.8.0
+
+- Clients receive startup guidance and tool-specific recovery instructions without installing repository rules. The OpenCode installer and the agent rules template have been removed. Keep existing project settings and use the [manual setup](docs/setup.md#opencode) for new installations.
+- Concurrent loads keep their own configuration in each report. A watcher failure during synchronization still triggers a full refresh on the next pass.
+- Failed workspace switches identify a retained active solution. Project and package edits resolve relative paths consistently and report cleanup failures separately.
+- Symbol rename now previews the scoped text changes, including declarations. Saving checks for intervening edits and reports conflicts.
+- Name-based reference search explains how to locate library symbols. Continue a usage or implementation listing with the returned cursor.
+- Normal RPC and tool tracing omit request parameters and response excerpts. See [privacy](PRIVACY.md) for opt-in details and limitations.
+
+### Changes in 1.7.x since v1.7.1
 
 - Local usage reports now distinguish host startup from the first MCP handshake and tool list. Set `ROSLYN_MCP_STARTUP_PROFILE=1` for phase timings. [Measure a published server and a fresh OpenCode session](docs/startup/README.md).
 

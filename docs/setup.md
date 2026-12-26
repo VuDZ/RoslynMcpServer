@@ -9,7 +9,7 @@ This page collects the setup details that the [README](../README.md) leaves out:
 - **MCP client** — Cursor, OpenCode, or another compatible host. It starts the server and exposes its tools to the model.
 - **AI agent** — the model plus the client's orchestration. It decides which tool to call; it is not part of this repository.
 - **RoslynMcpServer** — a local stdio process. It exposes tools but has no chat UI and does not act autonomously.
-- **`AGENTS.md`** — repository policy for the agent. MCP configuration makes tools available; this file tells the agent when to use them.
+- **Project rules** can specify solution paths and required checks. Connecting the server is sufficient to get started.
 
 Typical flow:
 
@@ -105,11 +105,7 @@ In Cursor, use **Cursor Settings → Tools & MCP**, or create a project-level `.
 
 Restart or reload MCP servers after changing client configuration.
 
-### 3. Add agent policy to the target repository
-
-Copy or merge [`AGENTS.md.sample`](../samples/AGENTS.md.sample) into the application repository as `AGENTS.md`. Keep repository-specific commands and entry points there. This is separate from MCP registration: without policy, the tools may be connected but the agent can still choose generic text search or shell commands.
-
-### 4. Verify the first session
+### 3. Verify the first session
 
 Ask the agent:
 
@@ -119,45 +115,13 @@ A healthy session reports the server binary/version, the active tool profile, SD
 
 If tools are missing, call `list_tool_groups`. If workspace loading fails, follow the returned diagnostic rather than switching to shell `dotnet`.
 
-### OpenCode installer
+### OpenCode
 
-The archive and the publish folder contain [`install2opencode.ps1`](../scripts/install2opencode.ps1) and [`AGENTS.md.sample`](../samples/AGENTS.md.sample) next to the executable. On Linux and macOS, run the script with `pwsh`.
+Merge the [server entry](../samples/opencode.json.sample) into `opencode.json` and set an absolute executable path. On Linux and macOS, point to `RoslynMcpServer` without the extension. When updating an existing entry, keep its name, environment and other settings. Register the server only once. Restart the client.
 
-From the root of the **project you want to configure** (your application repo):
+The example uses `mcp.servers.roslyn` for OpenCode 2.6.7. OpenCode can expose tools through Code Mode or directly. Set `codemode: false` on the server entry for direct access. For long calls, check [OpenCode timeouts](https://opencode.ai/docs/mcp-servers/#timeouts). The client sets `timeout.execution` in milliseconds. The tool argument `timeoutSeconds` limits the child process in seconds.
 
-```powershell
-Set-Location C:/src/YourApp
-& "C:/Tools/RoslynMCP/install2opencode.ps1"
-```
-
-The script:
-
-- Creates or updates **`opencode.json`** in the target directory, registering `RoslynMcpServer` as a local MCP server (`type: local`, `enabled: true`, **`timeout`: `600000`** ms = 10 minutes).
-- Creates or updates **`AGENTS.md`**: if Roslyn MCP behavioral rules are not already present, merges content from the bundled `AGENTS.md.sample` (creates a new file or appends to an existing one).
-
-**OpenCode MCP host timeout:** OpenCode’s default for MCP `tools/call` is about **60 seconds**. That is **not** the tool argument `timeoutSeconds` on `run_dotnet_test` / `run_dotnet_run`. Without raising the host timeout, long build/test calls fail with `McpError: MCP error -32001: Request timed out` (~60s) even if you pass `timeoutSeconds: 900`. Set `"timeout": 600000` (or higher) on the server entry — see [`opencode.json.sample`](../samples/opencode.json.sample). `install2opencode.ps1` writes this for you. If an older OpenCode build ignores per-server `timeout`, also try `"experimental": { "mcp_timeout": 600000 }` in `opencode.json`.
-
-Example `opencode.json`
-
-```json
-{
-  "mcp": {
-    "roslyn-mcp-server": {
-      "type": "local",
-      "command": ["C:/Tools/RoslynMCP/RoslynMcpServer.exe"],
-      "timeout": 600000,
-      "enabled": true
-    }
-  }
-}
-```
-
-| Parameter | Description |
-| --- | --- |
-| `-BinaryPath` | Optional. Absolute path to `RoslynMcpServer.exe`. When omitted, the script uses the binary next to itself. |
-| `-ProjectPath` | Optional. Target project root. Defaults to the current working directory. |
-
-Restart OpenCode or reload MCP servers after running the script.
+As of 1.8.0 the archive no longer bundles an installer or a rules template. Updating the binary leaves your files alone. If you previously added Roslyn rules to `AGENTS.md`, review them for duplication and retain your project-specific guidance.
 
 ## Tool profiles
 
@@ -169,8 +133,6 @@ Default is **`full`** (every public tool). A **`lite`** session starts with the 
 | `ROSLYN_MCP_TOOL_GROUPS` | `core`, `files`, `navigation`, `editing`, `decompile`, `nuget`, `project`, `runtime`, `operations` (comma-separated, case-insensitive) | Adds those groups to **`lite` before the first `tools/list`**. In `full` the names are recorded and do not change the set. Unknown names fail startup. `core` is already in lite. |
 
 Example: `ROSLYN_MCP_TOOL_GROUPS=decompile,nuget`
-
-Portable OpenCode examples: [`opencode.json.sample`](../samples/opencode.json.sample) (`roslyn-mcp-server` = full, `roslyn-mcp-lite`, `roslyn-mcp-lite-groups`). Enable only one server.
 
 | Group | Intent | Tools |
 | --- | --- | ---: |
@@ -192,22 +154,16 @@ Portable OpenCode examples: [`opencode.json.sample`](../samples/opencode.json.sa
 
 MCP `tools/list` stays JSON + JSON Schema. Markdown is for JIT help and diagnostics.
 
-**Client compatibility:** do not assume the host refreshes tools after `tools/list_changed`. If a newly enabled tool is missing from the client's catalog, restart with `ROSLYN_MCP_TOOL_GROUPS=<group>` (and `ROSLYN_MCP_TOOL_PROFILE=lite`). A `2025-11-25` initialize session receives `tools/list_changed` when the set grows. A `2026-07-28` session receives it only after `subscriptions/listen` with `toolsListChanged`; the server accepts that revision through the MCP C# SDK. The minified UTF-8 `tools/list` measures **48,434 bytes for 55 full tools** and **22,223 bytes for 17 lite tools**.
+**Client compatibility:** do not assume the host refreshes tools after `tools/list_changed`. If a newly enabled tool is missing from the client's catalog, restart with `ROSLYN_MCP_TOOL_GROUPS=<group>` (and `ROSLYN_MCP_TOOL_PROFILE=lite`). A `2025-11-25` initialize session receives `tools/list_changed` when the set grows. A `2026-07-28` session receives it only after `subscriptions/listen` with `toolsListChanged`; the server accepts that revision through the MCP C# SDK. The minified UTF-8 `tools/list` measures **47,977 bytes for 55 full tools** and **22,051 bytes for 17 lite tools**.
 
 ## Agent initialization
 
 At startup the server sends short C# search instructions tailored to the registered tools. To include implementation and call graph tools in the first `lite` catalog, set `ROSLYN_MCP_TOOL_GROUPS=navigation`. Clients decide which instructions and tools reach the agent. Keep repository-specific rules in the application repo.
 
-**Canonical file:** [`AGENTS.md.sample`](../samples/AGENTS.md.sample) — copy into the **application** repository as `AGENTS.md` (or merge into `.cursor/rules`). It is policy only (when / MCP vs host / bans); per-tool parameters live in MCP tool Descriptions and in the [tool reference](tools.md).
-
-**OpenCode:** `install2opencode.ps1` (see [OpenCode installer](#opencode-installer)) writes or merges the sample into `AGENTS.md` automatically.
-
-**Maintainers:** when tools or agent-visible behavior change, update **`AGENTS.md.sample`, [CHANGELOG.md](../CHANGELOG.md), and the [tool reference](tools.md)** together. Do not paste the full AGENTS body into the docs — link the sample.
-
-Policy summary (full text in the sample):
+Use the built-in help and session status to troubleshoot discovery.
 
 - Verify the server with `get_mcp_server_info`; inspect missing `lite` tools with `list_tool_groups` / `enable_tool_group`
-- Optional `RoslynMcp.jsonc` (exe directory, per-user configuration directory, then cwd). Cwd overrides ordinary settings. Configure `plugins` beside the executable or in the per-user configuration directory. Set `ROSLYN_MCP_WORKSPACE` to the repo root at startup so cwd is not the user profile. See `RoslynMcp.jsonc.sample` and `AGENTS.md.sample`.
+- Optional `RoslynMcp.jsonc` (exe directory, per-user configuration directory, then cwd). Cwd overrides ordinary settings. Configure `plugins` beside the executable or in the per-user configuration directory. Set `ROSLYN_MCP_WORKSPACE` to the repo root at startup so cwd is not the user profile. See `RoslynMcp.jsonc.sample`.
 - `load_workspace` before symbol / build / decompile work (or rely on config `workspace-path`); prefer `.sln` / `.slnx`; compares only arguments you passed
 - `require-solution` and `direct-project-guidance` control [direct project loads and builds](#direct-project-loads-and-builds).
 - Missing `Compile` target on load → retry with `targetFramework` (inner TFM); not SDK mismatch
@@ -250,8 +206,8 @@ Configuration and drop-in plugins survive an npx package update. Ordinary settin
 
 ## Logs
 - **Main log:** `logs/mcp-*.log` under the per-user state directory, or `ROSLYN_MCP_LOG_DIR`.
-- Global incoming JSON-RPC logging is enabled by default.
-- **Tool output:** logged as a one-line summary plus separate warning/error lines (not a duplicated full MCP response). Set `ROSLYN_MCP_LOG_TOOL_OUTPUT=full` to log entire tool responses at Information level.
+- Incoming JSON-RPC parameters and tool response excerpts are omitted from ordinary call tracing.
+- Enable detailed input and response logging independently, only when needed for diagnostics.
 - `read_log_tail` and `tail_tool_log` omit returned text and filter values from the server log even in full mode. This prevents a filtered read from copying matching events back into the log.
 - Environment Variables:
   - `ROSLYN_MCP_WORKSPACE` — repo root for MSBuild/SDK discovery at startup (see MCP config above). Also sets process cwd so `RoslynMcp.jsonc` in the working directory is read from the repo, not the user profile.
@@ -262,7 +218,7 @@ Configuration and drop-in plugins survive an npx package update. Ordinary settin
   - `ROSLYN_MCP_SEARCH_PREWARM=0` — turn off the background search-index prewarm after a load (1.5.15+, on by default; wins over `RoslynMcp.jsonc` `search-prewarm`). The prewarm logs one `workspace_search_prewarm` line and never changes tool responses.
   - `ROSLYN_MCP_BUILDHOST_OPTIMIZATIONS=0` — load projects without the optimizations of the server's BuildHost (on by default; wins over `RoslynMcp.jsonc` `buildhost-optimizations`). The server ships a fork of Roslyn's BuildHost that builds referenced projects first, evaluates projects ahead on worker threads and shares one SDK resolution cache between the evaluations of a project; the loaded workspace is the same, the load is shorter.
   - `ROSLYN_MCP_BUILDHOST_EVALUATE_AHEAD_WORKERS=<N>` — worker threads of that evaluation ahead (default 4; `0` turns off only it; wins over `buildhost-evaluate-ahead-workers`).
-  - `MCP_LOG_INCOMING_RPC=0` (disable incoming RPC logging).
+  - `MCP_LOG_INCOMING_RPC=full` includes incoming parameters. Set it to `0` to disable incoming RPC logging.
   - `MCP_LOG_INCOMING_RPC_MAX_CHARS=<N>` (limit payload log length, `0` = unlimited).
 
 ## Local usage statistics
@@ -292,7 +248,7 @@ This server can read and write files and start `dotnet`/Git child processes with
 - Use Git and review agent changes.
 - Do not run the server as Administrator/root.
 - Never put PATs, passwords, connection strings, or other secrets in prompts or tool arguments.
-- Incoming MCP parameters are logged by default; see [Logs](#logs) before using the server with sensitive repositories.
+- Diagnostics and errors can still contain paths and project data. Restrict access to the log directory.
 
 ## Privacy
 

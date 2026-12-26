@@ -26,9 +26,9 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageId>RoslynMcpServer</PackageId>
-    <Version>1.7.11</Version>
-    <AssemblyVersion>1.7.11.0</AssemblyVersion>
-    <FileVersion>1.7.11.0</FileVersion>
+    <Version>1.8.0</Version>
+    <AssemblyVersion>1.8.0.0</AssemblyVersion>
+    <FileVersion>1.8.0.0</FileVersion>
     <PackageTags>AI; MCP; server; stdio</PackageTags>
     <Description>An MCP server using the MCP C# SDK.</Description>
   </PropertyGroup>
@@ -42,11 +42,8 @@
     <None Include="..\..\PRIVACY.md" Pack="true" PackagePath="/" />
     <None Include="..\..\README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
-  <!-- OpenCode installer script and agent rules template (copied next to the published binary). -->
   <ItemGroup>
-    <None Include="..\..\scripts\install2opencode.ps1" Link="install2opencode.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="..\..\samples\opencode.json.sample" Link="opencode.json.sample" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="..\..\samples\AGENTS.md.sample" Link="AGENTS.md.sample" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="..\..\scripts\publish-and-verify.ps1" Link="publish-and-verify.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- Keep Roslyn MEF parts when trimming self-contained builds -->

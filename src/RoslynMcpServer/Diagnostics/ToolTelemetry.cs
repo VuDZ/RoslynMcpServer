@@ -13,48 +13,11 @@ public static class ToolTelemetry
     /// <summary>
     /// Logs output metrics, then returns <paramref name="result"/> unchanged.
     /// </summary>
-    public static string TraceAndReturn(string toolName, string result)
-    {
-        LogOutput(toolName, result);
-        return result;
-    }
+    public static string TraceAndReturn(string toolName, string result) =>
+        TraceAndReturn(toolName, result, success: true);
 
-    public static void LogOutput(string toolName, string? result)
-    {
-        var text = result ?? string.Empty;
-        var length = text.Length;
-        var estimatedTokens = (length + 3) / 4;
-        var summary = ToolLogAnalyzer.BuildSummaryLine(text);
-
-        Log.Information(
-            "MCP tool {ToolName} | {Summary} | chars={OutputLengthChars} tokens~={EstimatedTokens}",
-            toolName,
-            summary,
-            length,
-            estimatedTokens);
-
-        if (ToolLogAnalyzer.ShouldLogFullOutput())
-        {
-            if (length > 0)
-            {
-                Log.Information("MCP tool {ToolName} full output:\n{Body}", toolName, text);
-            }
-
-            return;
-        }
-
-        foreach (var line in ToolLogAnalyzer.ExtractHighlightLines(text))
-        {
-            var level = line.Contains("error", StringComparison.OrdinalIgnoreCase)
-                        || line.Contains("Failure", StringComparison.OrdinalIgnoreCase)
-                        || line.Contains("Failed", StringComparison.OrdinalIgnoreCase)
-                        || line.Contains("Exception", StringComparison.OrdinalIgnoreCase)
-                ? LogEventLevel.Warning
-                : LogEventLevel.Information;
-
-            Log.Write(level, "MCP tool {ToolName} | {Highlight}", toolName, line);
-        }
-    }
+    public static void LogOutput(string toolName, string? result) =>
+        LogOutput(toolName, result, success: true);
 
     internal static UsageToolCall? SetUsageCall(UsageToolCall? call)
     {
@@ -100,7 +63,32 @@ public static class ToolTelemetry
             MarkUnsuccessful();
         }
 
-        return TraceAndReturn(toolName, result);
+        LogOutput(toolName, result, success);
+        return result;
+    }
+
+    private static void LogOutput(string toolName, string? result, bool success)
+    {
+        var text = result ?? string.Empty;
+        // Arbitrary file contents can look like an error report. Only workspace loads need parsed project counts.
+        var summary = success ? "status=ok" : "status=failed";
+        if (success && toolName == nameof(Tools.WorkspaceTools.LoadWorkspace))
+        {
+            summary = ToolLogAnalyzer.BuildSummaryLine(text);
+        }
+
+        Log.Write(
+            success ? LogEventLevel.Information : LogEventLevel.Warning,
+            "MCP tool {ToolName} | {Summary} | chars={OutputLengthChars} tokens~={EstimatedTokens}",
+            toolName,
+            summary,
+            text.Length,
+            (text.Length + 3) / 4);
+
+        if (text.Length > 0 && ToolLogAnalyzer.ShouldLogFullOutput())
+        {
+            Log.Information("MCP tool {ToolName} full output:\n{Body}", toolName, text);
+        }
     }
 
     private static readonly AsyncLocal<UsageToolCall?> _usageCall = new();

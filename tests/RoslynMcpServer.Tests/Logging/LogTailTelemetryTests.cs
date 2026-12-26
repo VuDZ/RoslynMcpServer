@@ -55,7 +55,7 @@ public sealed class LogTailTelemetryTests
             Assert.Contains("MCP tool TailToolLog | status=ok", appended, StringComparison.Ordinal);
             Assert.Contains("MCP tool TailToolLog | status=failed", appended, StringComparison.Ordinal);
             Assert.Contains("elapsedMs=", appended, StringComparison.Ordinal);
-            Assert.Contains("unrelated-diagnostic", appended, StringComparison.Ordinal);
+            Assert.Equal(outputMode == "full", appended.Contains("unrelated-diagnostic", StringComparison.Ordinal));
         }
         finally
         {

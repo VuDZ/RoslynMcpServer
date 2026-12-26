@@ -327,6 +327,85 @@ public sealed class ProjectRenameHelperTests
     }
 
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Rename_reports_disk_changes_separately_from_workspace_cleanup(bool failWrite, bool failCleanup)
+    {
+        var root = CreateTempRoot();
+        var logger = new WorkspaceRecordingLogger();
+        var manager = SolutionManagerTestFactory.Create(logger: logger);
+        try
+        {
+            var project = Path.Combine(root, "Old", "Old.csproj");
+            var renamed = Path.Combine(root, "New", "New.csproj");
+            var alias = Path.Combine(root, "original.xml");
+            WriteSdkProject(project, withNameProps: true);
+            var original = File.ReadAllBytes(project);
+            if (failWrite)
+            {
+                // A hard link allows the move but prevents the tracked replacement of the renamed .csproj.
+                File.CreateHardLink(alias, project);
+            }
+
+            var anchor = Path.Combine(root, "Anchor.csproj");
+            File.WriteAllText(anchor, """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+                </Project>
+                """);
+            await manager.LoadAsync(anchor);
+            Assert.NotNull(manager.GetCurrentSolution());
+            logger.MessageLogged += FailClear;
+            var tool = new ProjectTools(manager, NullLogger<ProjectTools>.Instance);
+            var result = await tool.RenameProject("Old/Old.csproj", "New", dryRun: false, searchRoot: root);
+
+            Assert.True(File.Exists(renamed), result);
+            Assert.False(File.Exists(project));
+            Assert.Contains("Moved directory", result, StringComparison.Ordinal);
+            if (failWrite)
+            {
+                Assert.Contains("Partial failure", result, StringComparison.Ordinal);
+                Assert.Contains("multiple hard links", result, StringComparison.Ordinal);
+                Assert.Equal(original, File.ReadAllBytes(renamed));
+                Assert.Equal(original, File.ReadAllBytes(alias));
+            }
+            else
+            {
+                Assert.Contains("Rename applied successfully.", result, StringComparison.Ordinal);
+                Assert.Contains("<AssemblyName>New</AssemblyName>", File.ReadAllText(renamed), StringComparison.Ordinal);
+            }
+
+            if (failCleanup)
+            {
+                Assert.Contains("Workspace cleanup failed: Injected cleanup error.", result, StringComparison.Ordinal);
+                Assert.Contains("`reset_workspace`", result, StringComparison.Ordinal);
+                Assert.DoesNotContain("Workspace cache cleared.", result, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Contains("Workspace cache cleared.", result, StringComparison.Ordinal);
+                Assert.Null(manager.GetCurrentSolution());
+                Assert.Null(manager.GetLoadedWorkspacePath());
+            }
+        }
+        finally
+        {
+            logger.MessageLogged -= FailClear;
+            await manager.ClearWorkspaceAsync();
+            DeleteRoot(root);
+        }
+
+        void FailClear(string message)
+        {
+            if (failCleanup && message.StartsWith("Roslyn workspace cleared", StringComparison.Ordinal))
+            {
+                throw new IOException("Injected cleanup error.");
+            }
+        }
+    }
+
+    [Theory]
     [InlineData("Project", "BuildDependency")]
     [InlineData("pRoJeCt", "bUiLdDePeNdEnCy")]
     public async Task Rename_preserves_slnx_build_dependency(string projectElement, string dependencyElement)

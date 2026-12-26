@@ -172,9 +172,45 @@ public sealed class McpToolHelpTests
     }
 
     [Theory]
+    [InlineData("find_symbol_definition", "each declaration line")]
+    [InlineData("find_symbol_references", "reference lines")]
+    [InlineData("find_usages", "reference lines")]
+    [InlineData("find_implementations", "first source location")]
+    public async Task Navigation_help_explains_preview_and_continuation(string name, string previewScope)
+    {
+        using var host = BuildHost(new McpToolProfileOptions { Profile = "lite" });
+        var help = await host.Services.GetRequiredService<ToolHelpTools>().GetToolHelp(name);
+
+        Assert.Contains(previewScope, help, StringComparison.Ordinal);
+        Assert.Contains("400 source characters", help, StringComparison.Ordinal);
+        Assert.Contains("pass only overflowCursor", help, StringComparison.Ordinal);
+        Assert.Contains("30 minutes", help, StringComparison.Ordinal);
+        if (name != "find_implementations")
+        {
+            Assert.Contains("metadata", help, StringComparison.Ordinal);
+            Assert.Contains("find_symbol_references", help, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task Rename_help_distinguishes_preview_from_apply()
+    {
+        using var host = BuildHost(new McpToolProfileOptions { Profile = "full" });
+        var help = await host.Services.GetRequiredService<ToolHelpTools>().GetToolHelp("rename_symbol");
+
+        Assert.Contains("scope=project (default)", help, StringComparison.Ordinal);
+        Assert.Contains("scope=solution", help, StringComparison.Ordinal);
+        Assert.Contains("including the declaration when in scope", help, StringComparison.Ordinal);
+        Assert.Contains("100 edits and 16,000 characters", help, StringComparison.Ordinal);
+        Assert.Contains("recalculates changes", help, StringComparison.Ordinal);
+        Assert.Contains("original file versions", help, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("full", null, true)]
     [InlineData("lite", null, false)]
     [InlineData("lite", "files", false)]
+    [InlineData("lite", "navigation", true)]
     [InlineData("lite", "files,NAVIGATION", true)]
     public void Server_instructions_guide_search_with_the_registered_tools(string profile, string? groups, bool navigation)
     {
@@ -185,12 +221,16 @@ public sealed class McpToolHelpTests
         Assert.InRange(instructions.Length, 1, 512);
         Assert.DoesNotMatch(AbsoluteDeveloperPath, instructions);
         Assert.Contains("C# and .NET", instructions, StringComparison.Ordinal);
-        Assert.Contains("Roslyn before grep or delegation", instructions, StringComparison.Ordinal);
-        Assert.Contains("search for the exact tool name, e.g. find_usages", instructions, StringComparison.Ordinal);
+        Assert.DoesNotContain("grep", instructions, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("delegat", instructions, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("shell", instructions, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("If tools are deferred, search for the exact tool name", instructions, StringComparison.Ordinal);
         Assert.Contains("find_symbol_definition for declarations", instructions, StringComparison.Ordinal);
         Assert.Contains("find_usages for references", instructions, StringComparison.Ordinal);
         Assert.Contains("search_code for literal text", instructions, StringComparison.Ordinal);
-        Assert.Contains("No workspace? Call load_workspace and retry.", instructions, StringComparison.Ordinal);
+        Assert.Contains("No workspace? Call load_workspace only for trusted projects and retry.", instructions, StringComparison.Ordinal);
+        Assert.Contains("filePath+line+column", instructions, StringComparison.Ordinal);
+        Assert.Contains("warnings and overflowCursor", instructions, StringComparison.Ordinal);
         Assert.Equal(navigation, instructions.Contains("find_symbol_references", StringComparison.Ordinal));
         Assert.Equal(navigation, instructions.Contains("find_implementations", StringComparison.Ordinal));
         Assert.Equal(navigation, instructions.Contains("get_call_graph", StringComparison.Ordinal));

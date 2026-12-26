@@ -34,4 +34,4 @@ Success often has `Test Run Successful` / `Total tests` + `Passed` **without** `
 - `run_dotnet_run` — timeout, truncated stdout, stderr tail; MCP progress heartbeat (`dotnet run`, 5 s, no stdout) via `RunSeparatedAsync` + `CliProgressWatch`.
 - `run_nuget_audit` — `dotnet list package --vulnerable`, structured table.
 - `load_workspace` NuGet audit, prune/unused PackageReference, NU1701 TFM-compat, **and** design-time MSBuild advisories (ASPDEPR007 / IncludeOpenAPIAnalyzers, MSB3270, analyzer project without metadata) → warnings, not hard Failure; do not treat the word `failed` in the MSBuildWorkspace wrapper as fatal unless inner text has `error NU|MSB|NETSDK` or a known-hard pattern. Health block shows SDK/restore/tool count.
-- Logs: summary + highlight lines; `ROSLYN_MCP_LOG_TOOL_OUTPUT=full` for verbose; `read_log_tail` / `tail_tool_log`.
+- Logs record call metadata by default. `MCP_LOG_INCOMING_RPC=full` enables request parameters and `ROSLYN_MCP_LOG_TOOL_OUTPUT=full` enables response text. Log-tail calls omit both.

@@ -84,6 +84,32 @@ public sealed class NavigationToolsTests
     }
 
     [Fact]
+    public async Task Source_name_miss_points_to_bound_metadata_references_without_choosing_another_declaration()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var tools = fixture.Tools;
+        var mismatch = await tools.FindUsages("Missing.Widget");
+        Assert.Contains("Did not fall back", mismatch, StringComparison.Ordinal);
+        Assert.Contains("`Demo.Widget`", mismatch, StringComparison.Ordinal);
+
+        foreach (var miss in new[]
+        {
+            mismatch,
+            await tools.FindUsages("System.String"),
+            await tools.FindSymbolReferences("String"),
+            await tools.FindSymbolDefinition("System.String"),
+            await tools.FindImplementations("System.String"),
+        })
+        {
+            Assert.Contains("source declarations only", miss, StringComparison.Ordinal);
+            Assert.Contains("search_code", miss, StringComparison.Ordinal);
+            Assert.Contains("metadata", miss, StringComparison.Ordinal);
+            Assert.Contains("`find_symbol_references` with `filePath`, `line` and `column`", miss, StringComparison.Ordinal);
+            Assert.DoesNotContain("declaration group(s)", miss, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public async Task Missing_file_in_loaded_workspace_does_not_prompt_another_load()
     {
         await using var fixture = await Fixture.CreateAsync();

@@ -201,6 +201,37 @@ public sealed class WorkspaceDocumentPersistenceTests(ITestOutputHelper output) 
         Assert.Empty(Directory.EnumerateFiles(fixture.Root, ".roslyn-mcp-write-*.tmp", SearchOption.AllDirectories));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stale_model_edit_preserves_external_bytes_but_an_explicit_write_uses_the_disk_version(bool bomOnly)
+    {
+        await using var fixture = new BaselineLifecycleFixture();
+        var manager = fixture.Manager;
+        await fixture.LoadAsync();
+        manager.SilenceDiskWatchersForTests();
+        var before = (await manager.GetPublishedSolutionAsync())!;
+        var document = before.Projects.Single().Documents.First();
+        var path = document.FilePath!;
+        var original = (await document.GetTextAsync()).ToString();
+        var after = before.WithDocumentText(document.Id, SourceText.From("class ModelEdit {}"));
+        var external = bomOnly ? original : original.Replace("class C", "class D", StringComparison.Ordinal);
+        await File.WriteAllTextAsync(path, external, bomOnly ? Encoding.UTF8 : SourceTextEncoding.BomFreeUtf8);
+        var bytes = await File.ReadAllBytesAsync(path);
+
+        var result = await manager.ApplySolutionChangesToDiskAsync(before, after, CancellationToken.None);
+
+        Assert.False(result.IsFullSuccess);
+        Assert.Empty(result.SavedPaths);
+        Assert.Contains("changed on disk", result.Reason);
+        Assert.Contains(path, result.Reason);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
+
+        await fixture.WriteThroughMcpAsync(path, original);
+        Assert.Equal(original, await File.ReadAllTextAsync(path));
+        Assert.Equal(bomOnly, (await File.ReadAllBytesAsync(path)).AsSpan().StartsWith(Encoding.UTF8.Preamble));
+    }
+
     [Fact]
     public async Task Failure_after_the_commit_keeps_the_confirmed_path_and_snapshot()
     {
@@ -542,7 +573,7 @@ public sealed class WorkspaceDocumentPersistenceTests(ITestOutputHelper output) 
         Solution after,
         List<string> saved,
         List<(string Path, string Text, Encoding WriteEncoding)> savedTexts,
-        ExplicitFileWrite? explicitWrite,
+        (ExplicitFileWrite Write, byte[] OriginalBytes)? explicitWrite,
         CancellationToken cancellationToken);
 
     private sealed class CountingTextLoader(string path, ReadCounter reads) : TextLoader

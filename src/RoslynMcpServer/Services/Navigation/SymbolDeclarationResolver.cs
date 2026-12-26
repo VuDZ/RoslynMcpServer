@@ -264,6 +264,10 @@ internal static class SymbolDeclarationResolver
         return ([], FormatFqnMissError(qualifiedName, simpleName, candidates.Select(GetImplementationBaseFqn)));
     }
 
+    internal const string NameSearchGuidance =
+        "Name and FQN searches cover workspace source declarations only. Use `search_code` to locate a use. "
+        + "For references to a metadata symbol, call `find_symbol_references` with `filePath`, `line` and `column` (1-based) at a bound use.";
+
     private static string FormatFqnMissError(
         string normalizedFqn,
         string simpleName,
@@ -275,7 +279,7 @@ internal static class SymbolDeclarationResolver
             .ToList();
         if (candidateFqns.Count == 0)
         {
-            return $"No declaration matches FQN `{normalizedFqn}` (and no symbols share the simple name `{simpleName}`).";
+            return $"No declaration matches FQN `{normalizedFqn}` (and no symbols share the simple name `{simpleName}`)." + Environment.NewLine + NameSearchGuidance;
         }
 
         var sb = new System.Text.StringBuilder();
@@ -291,6 +295,8 @@ internal static class SymbolDeclarationResolver
             sb.AppendLine($"  … and {candidateFqns.Count - MaxCandidatesListed} more.");
         }
 
+        sb.AppendLine("Retry with an exact candidate name.");
+        sb.AppendLine(NameSearchGuidance);
         return sb.ToString().TrimEnd();
     }
 

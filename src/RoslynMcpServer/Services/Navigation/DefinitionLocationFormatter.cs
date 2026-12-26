@@ -109,6 +109,7 @@ internal static class DefinitionLocationFormatter
         sb.AppendLine($"  Kind: {GetKind(symbol)}");
         sb.AppendLine($"  Full name: {SymbolDeclarationResolver.GetSymbolFqn(symbol)}");
         sb.AppendLine("  (no in-source locations — metadata or implicit declaration only)");
+        sb.AppendLine("  For references, call `find_symbol_references` with the same `filePath`, `line` and `column`.");
         sb.AppendLine();
     }
 

@@ -30,6 +30,7 @@ internal static class WorkspaceFilePersistence
             PersistedPayload.FromText(text, encoding),
             useAsync: false,
             requireAbsent: false,
+            expectedBytes: null,
             afterStagingPrefix,
             CancellationToken.None).GetAwaiter().GetResult();
     }
@@ -43,16 +44,31 @@ internal static class WorkspaceFilePersistence
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return WriteBytesAsync(session, fullPath, PersistedPayload.FromText(text, encoding), afterStagingPrefix, cancellationToken);
+        return WriteBytesAsync(
+            session,
+            fullPath,
+            PersistedPayload.FromText(text, encoding),
+            expectedBytes: null,
+            afterStagingPrefix,
+            cancellationToken);
     }
 
     internal static Task WriteBytesAsync(
         WorkspaceInputSession? session,
         string fullPath,
         byte[] payload,
+        byte[]? expectedBytes,
         Action? afterStagingPrefix,
         CancellationToken cancellationToken) =>
-        WriteCoreAsync(session, fullPath, payload, useAsync: true, requireAbsent: false, afterStagingPrefix, cancellationToken);
+        WriteCoreAsync(
+            session,
+            fullPath,
+            payload,
+            useAsync: true,
+            requireAbsent: false,
+            expectedBytes,
+            afterStagingPrefix,
+            cancellationToken);
 
     internal static Task CreateTextAsync(
         WorkspaceInputSession? session,
@@ -64,8 +80,29 @@ internal static class WorkspaceFilePersistence
     {
         cancellationToken.ThrowIfCancellationRequested();
         return WriteCoreAsync(
-            session, fullPath, PersistedPayload.FromText(text, encoding), useAsync: true, requireAbsent: true,
-            afterStagingPrefix, cancellationToken);
+            session,
+            fullPath,
+            PersistedPayload.FromText(text, encoding),
+            useAsync: true,
+            requireAbsent: true,
+            expectedBytes: null,
+            afterStagingPrefix,
+            cancellationToken);
+    }
+
+    internal static async Task<bool> FileMatchesCandidateAsync(
+        string path,
+        byte[] payload,
+        CancellationToken cancellationToken)
+    {
+        var file = new FileInfo(path);
+        if (!file.Exists || file.Length != payload.Length)
+        {
+            return false;
+        }
+
+        var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+        return bytes.AsSpan().SequenceEqual(payload);
     }
 
     internal static bool IsStagingPath(WorkspaceInputSession session, string path)
@@ -81,6 +118,7 @@ internal static class WorkspaceFilePersistence
         byte[] payload,
         bool useAsync,
         bool requireAbsent,
+        byte[]? expectedBytes,
         Action? afterStagingPrefix,
         CancellationToken cancellationToken)
     {
@@ -127,6 +165,14 @@ internal static class WorkspaceFilePersistence
             if (!OperatingSystem.IsWindows() && unixMode is { } mode)
             {
                 File.SetUnixFileMode(staged, mode);
+            }
+
+            // Recheck after staging so an external edit during the write survives. File.Replace has no
+            // compare-and-swap guarantee against a writer racing the final check.
+            if (expectedBytes is not null
+                && !await FileMatchesCandidateAsync(destination.FullName, expectedBytes, cancellationToken).ConfigureAwait(false))
+            {
+                throw new IOException($"Source file changed on disk: '{canonical}'. Reload before retrying.");
             }
 
             cancellationToken.ThrowIfCancellationRequested();

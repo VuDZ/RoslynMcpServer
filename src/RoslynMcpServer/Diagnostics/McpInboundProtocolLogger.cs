@@ -15,34 +15,23 @@ public static class McpInboundProtocolLogger
     private const int DefaultMaxParamChars = 8000;
 
     /// <summary>
-    /// Registers the outermost incoming message filter. Set env <c>MCP_LOG_INCOMING_RPC=0</c> to disable.
+    /// Logs message metadata by default. Set <c>MCP_LOG_INCOMING_RPC=0</c> to disable or <c>full</c> for parameters.
     /// <c>MCP_LOG_INCOMING_RPC_MAX_CHARS</c> caps logged params size (default 8000). Use <c>0</c> for no limit.
     /// </summary>
     public static void Register(McpServerOptions options)
     {
-        if (!IsEnabled())
+        var mode = Environment.GetEnvironmentVariable("MCP_LOG_INCOMING_RPC");
+        if (mode == "0" || string.Equals(mode, "false", StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
 
-        var maxChars = GetMaxChars();
+        int? maxChars = string.Equals(mode, "full", StringComparison.OrdinalIgnoreCase) ? GetMaxChars() : null;
         options.Filters.Message.IncomingFilters.Insert(0, next => async (context, cancellationToken) =>
         {
             LogMessage(context.JsonRpcMessage, maxChars);
             await next(context, cancellationToken).ConfigureAwait(false);
         });
-    }
-
-    private static bool IsEnabled()
-    {
-        var v = Environment.GetEnvironmentVariable("MCP_LOG_INCOMING_RPC");
-        if (string.IsNullOrEmpty(v))
-        {
-            return true;
-        }
-
-        return !string.Equals(v, "0", StringComparison.OrdinalIgnoreCase)
-               && !string.Equals(v, "false", StringComparison.OrdinalIgnoreCase);
     }
 
     private static int GetMaxChars()
@@ -61,32 +50,35 @@ public static class McpInboundProtocolLogger
         return DefaultMaxParamChars;
     }
 
-    private static void LogMessage(JsonRpcMessage message, int maxChars)
+    private static void LogMessage(JsonRpcMessage message, int? maxChars)
     {
         try
         {
             switch (message)
             {
-                case JsonRpcRequest req:
-                {
-                    var id = req.Id.ToString();
-                    var preview = FormatParams(req.Params, maxChars);
+                case JsonRpcRequest req when maxChars is int requestLimit:
                     Log.Information(
                         "MCP ← request id={JsonRpcId} method={Method} params={ParamsPreview}",
-                        id,
+                        req.Id.ToString(),
                         req.Method,
-                        preview);
+                        FormatParams(req.Params, requestLimit));
                     break;
-                }
-                case JsonRpcNotification n:
-                {
-                    var preview = FormatParams(n.Params, maxChars);
+                case JsonRpcRequest req:
+                    Log.Information(
+                        "MCP ← request id={JsonRpcId} method={Method} tool={ToolName}",
+                        req.Id.ToString(),
+                        req.Method,
+                        req.Method == "tools/call" ? GetToolName(req.Params) : null);
+                    break;
+                case JsonRpcNotification n when maxChars is int notificationLimit:
                     Log.Information(
                         "MCP ← notification method={Method} params={ParamsPreview}",
                         n.Method,
-                        preview);
+                        FormatParams(n.Params, notificationLimit));
                     break;
-                }
+                case JsonRpcNotification n:
+                    Log.Information("MCP ← notification method={Method}", n.Method);
+                    break;
                 default:
                     Log.Information(
                         "MCP ← message type={Type}",
@@ -113,12 +105,10 @@ public static class McpInboundProtocolLogger
             // Logging precedes validation. Redact even rejected overrides without changing the dispatched call.
             // Reading the active log would otherwise match the filter in this very request.
             // See docs/field-feedback-2026-12/verification-175/logs.md.
-            var preview = paramsNode is JsonObject fields
-                && fields["name"] is JsonValue name
-                && name.TryGetValue<string>(out var tool)
-                && tool is "read_log_tail" or "tail_tool_log"
-                    ? new JsonObject { ["name"] = tool }
-                    : RedactEnvironment(paramsNode);
+            var tool = GetToolName(paramsNode);
+            var preview = tool is "read_log_tail" or "tail_tool_log"
+                ? new JsonObject { ["name"] = tool }
+                : RedactEnvironment(paramsNode);
             text = preview.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
         }
         catch
@@ -133,6 +123,11 @@ public static class McpInboundProtocolLogger
 
         return text;
     }
+
+    private static string? GetToolName(JsonNode? parameters) =>
+        parameters is JsonObject fields && fields["name"] is JsonValue name && name.TryGetValue<string>(out var tool)
+            ? tool
+            : null;
 
     private static JsonNode RedactEnvironment(JsonNode parameters)
     {

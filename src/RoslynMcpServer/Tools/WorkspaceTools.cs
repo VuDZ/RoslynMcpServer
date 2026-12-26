@@ -48,8 +48,9 @@ public sealed class WorkspaceTools
         bool shadowCopyInSolutionAnalyzers = false,
         CancellationToken cancellationToken = default)
     {
+        var previousSession = _solutionManager.LoadSessionId;
         string? fullPath = null;
-        WorkspaceLoadPreparationResult load;
+        WorkspaceLoadPreparationResult? load = null;
         Solution solution;
         IReadOnlyList<AnalyzerReferenceShadowCopier.RewriteResult> shadowCopyResults;
         try
@@ -113,7 +114,7 @@ public sealed class WorkspaceTools
                 projectCount,
                 load.PublishedProjectList.Solution is not null,
                 diagnostics,
-                GetLoadFailureGuidance(workspacePath, diagnostics)));
+                GetLoadFailureGuidance(workspacePath, diagnostics, load)));
         }
 
         if (logProjectOutputDiagnostics)
@@ -129,25 +130,19 @@ public sealed class WorkspaceTools
         }
 
         string? shadowCopySummary = null;
-        var semanticUnavailable =
-            _solutionManager.PublicationAdmission == SemanticPublicationAdmission.Unavailable;
+        var semanticUnavailable = load.SemanticUnavailableMessage is not null;
         if (semanticUnavailable)
         {
-            shadowCopySummary = _solutionManager.FormatNoPublishedSolutionMessage(
-                "Semantic workspace is unavailable.");
+            shadowCopySummary = load.SemanticUnavailableMessage;
         }
         else if (shadowCopyInSolutionAnalyzers)
         {
-            shadowCopySummary = _solutionManager.LastPublicationPlan is { } plan
-                ? AnalyzerShadowPublicationPlanner.FormatLoadSummary(
-                    plan,
-                    _solutionManager.LastExecutionObservation)
-                : FormatShadowCopySummary(
-                    shadowCopyResults,
-                    _solutionManager.LastExecutionObservation);
+            shadowCopySummary = load.PublicationPlan is { } plan
+                ? AnalyzerShadowPublicationPlanner.FormatLoadSummary(plan, load.ExecutionObservation)
+                : FormatShadowCopySummary(shadowCopyResults, load.ExecutionObservation);
             LogShadowCopyResults(shadowCopyResults);
         }
-        else if (_solutionManager.ShadowCopyAnalyzersEnabled)
+        else if (load.ShadowCopyAnalyzersEnabled)
         {
             shadowCopySummary =
                 "- **Analyzer reference shadow copy:** active session overlay preserved; "
@@ -160,10 +155,10 @@ public sealed class WorkspaceTools
                 workspacePath,
                 solution,
                 _activation,
-                _solutionManager.LoadedConfiguration,
-                _solutionManager.LoadedPlatform,
-                _solutionManager.LoadedTargetFramework,
-                _solutionManager.LoadedBuildArgs,
+                load.Configuration,
+                load.Platform,
+                load.TargetFramework,
+                load.BuildArgs,
                 cancellationToken));
         sb.AppendLine();
         if (semanticUnavailable)
@@ -193,14 +188,42 @@ public sealed class WorkspaceTools
             sb.AppendLine(shadowCopySummary);
         }
 
-        return Complete(_solutionManager.WithDiskSyncNotes(sb.ToString()), success: !semanticUnavailable);
+        if (load.ProjectGraphStaleHint is { } hint)
+        {
+            sb.AppendLine().AppendLine().Append(hint);
+        }
 
-        string Complete(string result, bool success = false) => ToolTelemetry.TraceAndReturn(
-            nameof(LoadWorkspace),
-            cancellationToken.IsCancellationRequested
-                ? result
-                : WorkspaceEntryPolicy.AppendWarning(result, fullPath, _solutionManager.FileSettings),
-            success: success);
+        return Complete(sb.ToString(), success: !semanticUnavailable);
+
+        string Complete(string result, bool success = false)
+        {
+            // A rejected path can leave the old session intact. A physical reload may replace it even on failure.
+            if (load is null
+                && previousSession != Guid.Empty
+                && _solutionManager.GetCurrentSolution() is { ProjectIds.Count: > 0 }
+                && _solutionManager.GetLoadedWorkspacePath() is { } activePath
+                && _solutionManager.LoadSessionId == previousSession
+                && !_solutionManager.WorkspaceLoadInProgress)
+            {
+                result += Environment.NewLine + Environment.NewLine
+                    + $"Active workspace: `{activePath}`. Semantic queries still target this workspace. "
+                    + "Check the requested path and retry `load_workspace` before querying a different target.";
+            }
+            else if (load is null && !_solutionManager.WorkspaceLoadInProgress
+                && _solutionManager.GetCurrentSolution() is not { ProjectIds.Count: > 0 }
+                && !(_solutionManager.FileSettings.RequireSolution && WorkspaceEntryPolicy.IsDirectProject(fullPath)))
+            {
+                result += Environment.NewLine + Environment.NewLine
+                    + "No semantic workspace is active. Correct the load error and retry `load_workspace`.";
+            }
+
+            return ToolTelemetry.TraceAndReturn(
+                nameof(LoadWorkspace),
+                cancellationToken.IsCancellationRequested
+                    ? result
+                    : WorkspaceEntryPolicy.AppendWarning(result, fullPath, _solutionManager.FileSettings),
+                success);
+        }
     }
 
     private static string FormatShadowCopySummary(
@@ -311,15 +334,18 @@ public sealed class WorkspaceTools
         }
     }
 
-    private string? GetLoadFailureGuidance(string workspacePath, IReadOnlyList<string> diagnostics)
+    private static string? GetLoadFailureGuidance(
+        string workspacePath,
+        IReadOnlyList<string> diagnostics,
+        WorkspaceLoadPreparationResult load)
     {
         if (diagnostics.Any(WorkspaceDiagnosticFormatter.IsMissingTargetFrameworkEvaluation))
         {
             return WorkspaceLoadGuidance.FormatMissingTargetFrameworkWorkspaceLoadMessage(
                 workspacePath,
                 diagnostics,
-                _solutionManager.LoadedConfiguration,
-                _solutionManager.LoadedPlatform);
+                load.Configuration,
+                load.Platform);
         }
 
         if (diagnostics.Any(WorkspaceDiagnosticFormatter.IsMissingCompileTarget))
@@ -327,9 +353,9 @@ public sealed class WorkspaceTools
             return WorkspaceLoadGuidance.FormatMissingCompileTargetWorkspaceLoadMessage(
                 workspacePath,
                 diagnostics,
-                _solutionManager.LoadedConfiguration,
-                _solutionManager.LoadedPlatform,
-                _solutionManager.LoadedTargetFramework);
+                load.Configuration,
+                load.Platform,
+                load.TargetFramework);
         }
 
         if (diagnostics.Any(WorkspaceLoadGuidance.IsRoslynMsBuildBuildHostFailure))

@@ -9,7 +9,7 @@
 - **MCP-клиент** — Cursor, OpenCode или другой совместимый хост. Запускает сервер и предоставляет его tools модели.
 - **AI-агент** — модель и orchestration клиента. Именно агент выбирает tools; он не является частью этого репозитория.
 - **RoslynMcpServer** — локальный stdio-процесс. У него нет собственного чата и автономного цикла.
-- **`AGENTS.md`** — правила репозитория для агента. MCP-конфиг подключает tools, а этот файл определяет, когда ими пользоваться.
+- **Правила проекта** могут уточнять путь к решению и обязательные проверки. Для начала работы достаточно подключить сервер.
 
 Типовой поток:
 
@@ -105,11 +105,7 @@ dotnet publish src/RoslynMcpServer/RoslynMcpServer.csproj -c Release -r win-x64
 
 После изменения конфигурации перезапустите или reload MCP servers.
 
-### 3. Добавить правила агента в целевой репозиторий
-
-Скопируйте или влейте [`AGENTS.md.sample`](../samples/AGENTS.md.sample) в репозиторий приложения как `AGENTS.md`. Специфичные для приложения entry points и команды добавьте туда отдельно. Это не MCP-конфиг: без policy tools могут быть подключены, но агент всё равно выберет обычный текстовый поиск или shell-команды.
-
-### 4. Проверить первую сессию
+### 3. Проверить первую сессию
 
 Попросите агента:
 
@@ -119,45 +115,13 @@ dotnet publish src/RoslynMcpServer/RoslynMcpServer.csproj -c Release -r win-x64
 
 Если tools не видны, вызовите `list_tool_groups`. Если не загрузился workspace, следуйте его диагностике, а не переключайтесь на shell `dotnet`.
 
-### Установщик OpenCode
+### OpenCode
 
-В архиве и в каталоге publish рядом с исполняемым файлом лежат [`install2opencode.ps1`](../scripts/install2opencode.ps1) и [`AGENTS.md.sample`](../samples/AGENTS.md.sample). На Linux и macOS запускайте скрипт через `pwsh`.
+Добавьте в `opencode.json` [запись сервера](../samples/opencode.json.sample) и укажите абсолютный путь к исполняемому файлу. В Linux и macOS замените путь на путь к `RoslynMcpServer` без расширения. В существующей конфигурации сохраните имя сервера, переменные окружения и остальные записи. Не подключайте второй экземпляр для обновления. Перезапустите клиент.
 
-Из корня **целевого проекта** (вашего приложения, не этого репозитория):
+Для OpenCode 2.6.7 пример использует `mcp.servers.roslyn`. Клиент может предоставить инструменты через Code Mode или напрямую. Для прямого доступа задайте `codemode: false` в записи сервера. Для длительных вызовов проверьте [таймауты OpenCode](https://opencode.ai/docs/mcp-servers/#timeouts). Клиент задаёт `timeout.execution` в миллисекундах, а аргумент инструмента `timeoutSeconds` ограничивает дочерний процесс в секундах.
 
-```powershell
-Set-Location C:/src/YourApp
-& "C:/Tools/RoslynMCP/install2opencode.ps1"
-```
-
-Скрипт:
-
-- создаёт или обновляет **`opencode.json`**, регистрируя `RoslynMcpServer` как локальный MCP-сервер (`type: local`, `enabled: true`, **`timeout`: `600000`** мс = 10 минут);
-- создаёт или дополняет **`AGENTS.md`**: если правил Roslyn MCP ещё нет, подмешивает текст из `AGENTS.md.sample` (новый файл или append к существующему).
-
-**Таймаут MCP-хоста OpenCode:** по умолчанию OpenCode обрывает MCP `tools/call` примерно через **60 секунд**. Это **не** аргумент тула `timeoutSeconds` у `run_dotnet_test` / `run_dotnet_run`. Без увеличения host timeout длинные build/test падают с `McpError: MCP error -32001: Request timed out` (~60 с), даже если передать `timeoutSeconds: 900`. Укажите `"timeout": 600000` (или больше) в записи сервера — см. [`opencode.json.sample`](../samples/opencode.json.sample). `install2opencode.ps1` проставляет это сам. Если старая сборка OpenCode игнорирует per-server `timeout`, добавьте также `"experimental": { "mcp_timeout": 600000 }`.
-
-Пример `opencode.json`
-
-```json
-{
-  "mcp": {
-    "roslyn-mcp-server": {
-      "type": "local",
-      "command": ["C:/Tools/RoslynMCP/RoslynMcpServer.exe"],
-      "timeout": 600000,
-      "enabled": true
-    }
-  }
-}
-```
-
-| Параметр | Описание |
-| --- | --- |
-| `-BinaryPath` | Необязательный абсолютный путь к `RoslynMcpServer.exe`. Если не указан — берётся бинарь рядом со скриптом. |
-| `-ProjectPath` | Необязательный корень проекта. По умолчанию — текущая рабочая директория. |
-
-После установки перезапустите OpenCode или перезагрузите MCP-серверы.
+С версии 1.8.0 установщик и шаблон правил исключены из поставки. Обновление не меняет ваши файлы. Если вы ранее добавляли правила Roslyn в `AGENTS.md`, проверьте их на дубли и сохраните собственные требования проекта.
 
 ## Профили инструментов
 
@@ -169,8 +133,6 @@ Set-Location C:/src/YourApp
 | `ROSLYN_MCP_TOOL_GROUPS` | `core`, `files`, `navigation`, `editing`, `decompile`, `nuget`, `project`, `runtime`, `operations` (через запятую, без учёта регистра) | Добавляет группы в **`lite` до первого `tools/list`**. В `full` имена только записываются. Неизвестное имя валит старт. `core` в lite уже есть. |
 
 Пример: `ROSLYN_MCP_TOOL_GROUPS=decompile,nuget`
-
-Примеры OpenCode: [`opencode.json.sample`](../samples/opencode.json.sample). Включайте только один сервер.
 
 | Группа | Назначение | Тулов |
 | --- | --- | ---: |
@@ -184,19 +146,13 @@ Set-Location C:/src/YourApp
 | `runtime` | `run`, список тестов, сырой `dotnet` | 3 |
 | `operations` | логи, scratchpad, stop | 4 |
 
-`list_tool_groups` / `get_tool_help` / `enable_tool_group` — Markdown-справка и runtime-включение. `tools/list` остаётся JSON Schema. Если клиент не обновляет список после `tools/list_changed`, перезапустите с `ROSLYN_MCP_TOOL_GROUPS=<group>`. Компактный `tools/list` в UTF-8 занимает **48 434 байта для 55 инструментов full** и **22 223 байта для 17 инструментов lite**.
+`list_tool_groups` / `get_tool_help` / `enable_tool_group` — Markdown-справка и runtime-включение. `tools/list` остаётся JSON Schema. Если клиент не обновляет список после `tools/list_changed`, перезапустите с `ROSLYN_MCP_TOOL_GROUPS=<group>`. Компактный `tools/list` в UTF-8 занимает **47 977 байт для 55 инструментов full** и **22 051 байт для 17 инструментов lite**.
 
 ## Настройка агента
 
 При подключении сервер передаёт краткую инструкцию по поиску в C# с учётом доступных инструментов. Чтобы в `lite` сразу были доступны поиск реализаций и граф вызовов, задайте `ROSLYN_MCP_TOOL_GROUPS=navigation`. Клиент решает, какие инструкции и инструменты получит агент. Правила работы с конкретным репозиторием храните в самом репозитории.
 
-**Канонический файл:** [`AGENTS.md.sample`](../samples/AGENTS.md.sample) — скопируйте в приложение как `AGENTS.md` (или влейте во фрагменты `.cursor/rules`). Текст на EN (LLM лучше следуют английским императивам). Это только политика (когда / MCP vs host / запреты); параметры тулов — в Description и в [справочнике инструментов](tools.ru.md).
-
-**OpenCode:** `install2opencode.ps1` (см. блок **OpenCode** выше) сам создаёт или дополняет `AGENTS.md`.
-
-**Maintainers:** при изменении тулов или agent-visible поведения обновляйте **вместе** `AGENTS.md.sample`, [CHANGELOG.md](../CHANGELOG.md) и [справочник инструментов](tools.ru.md). Полный текст AGENTS в документации не дублировать — только ссылка на sample.
-
-Кратко для модели:
+Для проверки подключения и поиска недостающих инструментов используйте встроенную справку и состояние сервера.
 
 - проверить сервер через `get_mcp_server_info`; отсутствующие `lite`-tools — через `list_tool_groups` / `enable_tool_group`
 - Опциональный `RoslynMcp.jsonc` читается рядом с exe, в пользовательском каталоге и в cwd. Cwd перекрывает обычные настройки. Для настройки `plugins` используется конфиг рядом с exe или в пользовательском каталоге. `ROSLYN_MCP_WORKSPACE` в начале процесса ставит cwd на корень репозитория. Ключи: `workspace-path`, `configuration`, `platform`, `target-framework`, `max-results`, `preview`, `ripgrep-path`. Нет файла — вызывайте `load_workspace` сами. Первый семантический tool при `workspace-path` грузит решение и ждёт; чужую загрузку не отменяет. `load_workspace` сравнивает только переданные аргументы (опущенные не сбрасывают уже загруженные). Пример — `RoslynMcp.jsonc.sample`.
@@ -207,7 +163,6 @@ Set-Location C:/src/YourApp
 - для поиска текста в файлах используйте `search_code`
 - сборка/тесты — только MCP `run_dotnet_build` / `run_dotnet_test`
 - запись файлов — IDE: нативные правки; headless: MCP `apply_patch` / AST
-- полный текст политики — в `AGENTS.md.sample`
 
 ### Кодировка исходников C#
 
@@ -242,8 +197,8 @@ Set-Location C:/src/YourApp
 
 ## Логи
 - Основной лог: `logs/mcp-*.log` в пользовательском каталоге состояния либо в `ROSLYN_MCP_LOG_DIR`.
-- Включено логирование входящих JSON-RPC сообщений (`MCP_LOG_INCOMING_RPC`, `MCP_LOG_INCOMING_RPC_MAX_CHARS`).
-- **Ответы tools:** в лог пишется однострочная сводка и отдельные строки warning/error (без полного дублирования ответа MCP). `ROSLYN_MCP_LOG_TOOL_OUTPUT=full` — полный текст ответов tools.
+- Параметры входящих JSON-RPC и фрагменты ответов исключены из обычной трассировки. `MCP_LOG_INCOMING_RPC=full` включает параметры, `MCP_LOG_INCOMING_RPC_MAX_CHARS` ограничивает длину (по умолчанию 8000, 0 снимает ограничение). `MCP_LOG_INCOMING_RPC=0` отключает входящий журнал.
+- `ROSLYN_MCP_LOG_TOOL_OUTPUT=full` включает подробные ответы. Для диагностики включайте только нужный режим.
 - `read_log_tail` и `tail_tool_log` исключают из лога текст ответа и значение фильтра даже в режиме `full`. Повторная выборка по тому же фильтру не создаёт копий найденных событий.
 - Переменные: `ROSLYN_MCP_WORKSPACE` (корень репо для MSBuild/SDK), `ROSLYN_MCP_TOOL_PROFILE` (`full`/`lite`), `ROSLYN_MCP_TOOL_GROUPS` (`core`, `files`, `navigation`, `editing`, `decompile`, `nuget`, `project`, `runtime`, `operations`; см. **Профили инструментов**), `ROSLYN_MCP_LOG_TOOL_OUTPUT=full`, `ROSLYN_MCP_BUILDHOST_OPTIMIZATIONS=0` (загрузка без оптимизаций BuildHost сервера: ссылки раньше проекта, evaluation наперёд и общий кеш SDK resolution проекта; по умолчанию включены, побеждает `buildhost-optimizations` в `RoslynMcp.jsonc`), `ROSLYN_MCP_BUILDHOST_EVALUATE_AHEAD_WORKERS=<N>` (потоки evaluation наперёд, по умолчанию 4, `0` выключает только её).
 - `ROSLYN_MCP_TEST_ENVIRONMENT_ALLOWLIST` — дополнительные имена для параметра `environment` трёх инструментов запуска тестов. Задайте их в окружении процесса сервера через запятую, например `APP_TEST_MODE,APP_TEST_REGION`. Формат имён `[A-Za-z_][A-Za-z0-9_]*`, регистр важен, маски не поддерживаются. Разрешайте только несекретные настройки тестов, которыми может управлять любой клиент. Не включайте параметры загрузчика, SDK и поиска исполняемых файлов. Встроенный флаг `ROSLYN_MCP_ANALYZER_LIFECYCLE` доступен без настройки.
@@ -275,7 +230,7 @@ Set-Location C:/src/YourApp
 - Используйте Git и проверяйте изменения агента.
 - Не запускайте сервер от администратора/root.
 - Не передавайте PAT, пароли и connection strings в prompts или аргументах tools.
-- Параметры входящих MCP-вызовов по умолчанию логируются; проверьте раздел «Логи» для чувствительных репозиториев.
+- Диагностические сообщения и ошибки могут содержать пути и данные проекта. Ограничьте доступ к каталогу логов.
 
 ## Конфиденциальность
 

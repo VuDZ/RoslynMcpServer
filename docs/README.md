@@ -51,6 +51,7 @@
 
 | Где | Что лежит |
 |---|---|
+| [Подключение агента и надёжность операций в 1.8.0](agent-workflow-1.8/README.md) | 2026-12-26 — задачи 01–06 приняты локально. Проверены инструкции без шаблона, навигация, запись, проекты, синхронизация и журналы. [Результаты](agent-workflow-1.8/validation.md) |
 | [Профилирование запуска](startup/README.md) | 2026-12-26 UTC — для 1.7.11 приняты измерения запуска сервера, отчёт usage и проверка первого запроса OpenCode 2.6.7. [Результаты](startup/validation.md) |
 | [Поиск в новом чате](mcp-search-discovery/README.md) | 2026-12-22 UTC — для 1.7.7 приняты стартовые инструкции, поиск в lite и подсказки при загрузке решения. [Задача 01](mcp-search-discovery/task-01-search-med.md) и [проверка MCP и OpenCode](mcp-search-discovery/validation.md) |
 | [build-output/](build-output/README.md) | 2026-10-05: принято для 1.5.5 — silent-вывод сборки и контекст при неуспехе; Release, основной CI 1264/1264 — [валидация](build-output/validation.md) |
