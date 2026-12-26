@@ -178,12 +178,20 @@ public sealed class NavigationToolsTests
         Assert.Contains("`get_decompiled_class_skeleton` with `fullTypeName`", qualified, StringComparison.Ordinal);
         Assert.Contains("`enable_tool_group` with group `decompile`", qualified, StringComparison.Ordinal);
 
+        const string retryHint = "Retry with a distinctive part of the name";
+        foreach (var query in new[] { "Wi", "NoSuchDeclaration" })
+        {
+            var empty = await tools.FindSymbolDefinition(query);
+            Assert.Contains(retryHint, empty, StringComparison.Ordinal);
+            Assert.Contains("at least 3 characters", empty, StringComparison.Ordinal);
+            Assert.DoesNotContain("Suggestions", empty, StringComparison.Ordinal);
+        }
+
         foreach (var result in new[]
         {
+            exact,
             qualified,
             await tools.FindSymbolDefinition("global::Wid"),
-            await tools.FindSymbolDefinition("Wi"),
-            await tools.FindSymbolDefinition("NoSuchDeclaration"),
             await tools.FindSymbolDefinition("Wid", fixture.SourcePath),
             await tools.FindSymbolDefinition("Wid", fixture.SourcePath, line, column),
             await tools.FindSymbolDefinition("Wid", overflowCursor: cursor),
@@ -194,7 +202,12 @@ public sealed class NavigationToolsTests
         })
         {
             Assert.DoesNotContain("Suggestions", result, StringComparison.Ordinal);
+            Assert.DoesNotContain(retryHint, result, StringComparison.Ordinal);
         }
+
+        var suggestions = await tools.FindSymbolDefinition("Wid");
+        Assert.Contains("Suggestions only", suggestions, StringComparison.Ordinal);
+        Assert.DoesNotContain(retryHint, suggestions, StringComparison.Ordinal);
     }
 
     [Fact]

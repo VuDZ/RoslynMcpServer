@@ -5,6 +5,9 @@ namespace RoslynMcpServer.Services.Navigation;
 
 internal static class DefinitionSuggestions
 {
+    public static bool IsSimpleName(string name) =>
+        !name.Contains('.') && !name.StartsWith("global::", StringComparison.Ordinal);
+
     public static async Task<IReadOnlyList<ISymbol[]>> FindAsync(
         Solution solution,
         string name,
@@ -13,7 +16,7 @@ internal static class DefinitionSuggestions
         CancellationToken cancellationToken)
     {
         var query = SymbolDeclarationResolver.NormalizeFqn(name);
-        if (query.Length < 3 || query.Contains('.') || name.StartsWith("global::", StringComparison.Ordinal))
+        if (query.Length < 3 || !IsSimpleName(name))
         {
             return [];
         }

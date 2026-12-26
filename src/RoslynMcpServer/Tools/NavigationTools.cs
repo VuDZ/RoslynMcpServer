@@ -229,8 +229,9 @@ public sealed class NavigationTools
 
     [McpServerTool(Name = "find_symbol_definition", Title = "Find symbol definitions in workspace")]
     [Description(
-        "Find C# declarations in workspace source by name/FQN, unique file declaration or position. "
-        + "Simple-name misses may suggest related names. Positions support metadata. Linked declarations list projects.")]
+        "Find C# source declarations by name, FQN or position. "
+        + "For suggestions, try part of a name or CamelCase initials (at least 3 characters). "
+        + "Positions support metadata. Linked declarations list projects.")]
     public async Task<string> FindSymbolDefinition(
         [Description("Simple name (case-sensitive in a file) or exact FQN. Optional with filePath+line+column.")]
         string? symbolName = null,
@@ -406,11 +407,14 @@ public sealed class NavigationTools
                         () => _solutionManager.GetSanitizedPublishedSolution(),
                         solution,
                         cancellationToken).ConfigureAwait(false);
+                    var retryHint = suggestions.Length == 0 && DefinitionSuggestions.IsSimpleName(trimmedName)
+                        ? "Retry with a distinctive part of the name (at least 3 characters)." + Environment.NewLine
+                        : string.Empty;
                     return ToolTelemetry.TraceAndReturn(
                         nameof(FindSymbolDefinition),
                         _solutionManager.WithDiskSyncNotes(
                             $"Symbol `{trimmedName}` was not found in the current solution (no matching {kind} declarations)."
-                            + Environment.NewLine + SymbolDeclarationResolver.NameSearchGuidance + suggestions));
+                            + Environment.NewLine + retryHint + SymbolDeclarationResolver.NameSearchGuidance + suggestions));
                 }
             }
 
