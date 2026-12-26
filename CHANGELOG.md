@@ -9,6 +9,8 @@ Agent-visible changes to RoslynMcpServer. See the [server project](src/RoslynMcp
 - Clients receive startup guidance and tool-specific recovery instructions without installing repository rules. The OpenCode installer and the agent rules template have been removed. Keep existing project settings and use the [manual setup](docs/setup.md#opencode) for new installations.
 - Concurrent loads keep their own configuration in each report. A watcher failure during synchronization still triggers a full refresh on the next pass.
 - Document lookups and disk synchronization reuse normalized paths within a solution snapshot, including linked files.
+- A simple-name miss in `find_symbol_definition` can suggest source declarations by substring or CamelCase initials. Exact lookup and edits stay strict.
+- `get_decompiled_class_skeleton` can find external types in the loaded projects' assembly references using `fullTypeName` alone. Use `project` to narrow ambiguous matches.
 - `get_mcp_server_info` now reports search prewarm, queued disk changes, test impact preparation and project graph warnings without triggering a load or sync.
 - Failed workspace switches identify a retained active solution. Project and package edits resolve relative paths consistently and report cleanup failures separately.
 - Symbol rename now previews the scoped text changes, including declarations. Saving checks for intervening edits and reports conflicts.

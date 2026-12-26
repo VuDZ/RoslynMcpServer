@@ -42,6 +42,31 @@ internal static class DefinitionLocationFormatter
         }
     }
 
+    public static string FormatSuggestions(Solution solution, IReadOnlyList<ISymbol[]> groups)
+    {
+        if (groups.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine().AppendLine("Suggestions only (no exact match):");
+        foreach (var group in groups)
+        {
+            // One example location per name, even for overloads and partial types.
+            var (symbol, location, projects) = GroupLocations(solution, group)
+                .OrderBy(item => item.Location?.SourceTree?.FilePath, StringComparer.Ordinal)
+                .ThenBy(item => item.Location?.SourceSpan.Start)
+                .ThenBy(item => item.Projects, StringComparer.Ordinal)
+                .First();
+            var fqn = SymbolDeclarationResolver.GetSymbolFqn(symbol);
+            var position = location!.GetLineSpan();
+            sb.AppendLine($"- {GetKind(symbol)} `{fqn}` | Projects: {projects} | `{position.Path}:{position.StartLinePosition.Line + 1}`");
+        }
+
+        return sb.ToString().TrimEnd();
+    }
+
     public static string FormatLocation(
         ISymbol symbol,
         Location location,

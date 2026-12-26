@@ -132,11 +132,13 @@ public static class McpToolHelpCatalog
                 Prerequisites = "A new search requires load_workspace.",
                 Workflow = "Search source declarations by simple name (case-insensitive) or exact FQN (Namespace.Type or Namespace.Type.Member). "
                     + "For solution-wide searches, filter by symbolKind (type, method, property, field or event). Linked declarations list their projects together. "
+                    + "A simple-name miss can suggest up to five source declarations by substring or CamelCase initials. Retry with an exact name. "
                     + "With filePath, use a unique declaration name (case-sensitive) or a position. "
                     + "Pass line and column (1-based), or line and a symbolName matching exactly one identifier on that line. Use project to choose a linked context. "
                     + "Preview shows each declaration line." + NavigationListingHelp,
                 Pitfalls = "A name search excludes metadata. A bound position can identify a symbol without source. "
-                    + "For references to that symbol use find_symbol_references at the same position. Unsaved buffers are ignored.",
+                    + "For references to that symbol use find_symbol_references at the same position. Unsaved buffers are ignored. "
+                    + "For external type signatures pass fullTypeName to get_decompiled_class_skeleton.",
                 RelatedTools = ["find_usages", "find_symbol_references", "search_code"],
             },
             ["find_usages"] = new()
@@ -368,8 +370,10 @@ public static class McpToolHelpCatalog
             },
             ["get_decompiled_class_skeleton"] = new()
             {
-                Prerequisites = "load_workspace is required when using assemblyName only.",
-                Workflow = "Signatures only, no method bodies. Use for NuGet/DLL types, not workspace source.",
+                Prerequisites = "Load a workspace unless passing assemblyPath.",
+                Workflow = "Pass fullTypeName alone to find a BCL or NuGet type in workspace references. "
+                    + "If multiple assemblies match, pass project or an explicit assemblyPath. "
+                    + "Use project only without assemblyName or assemblyPath. For source use get_class_skeleton.",
                 RelatedTools = ["get_class_skeleton", "get_decompiled_method_body", "decompile_type"],
             },
             ["get_decompiled_method_body"] = new()

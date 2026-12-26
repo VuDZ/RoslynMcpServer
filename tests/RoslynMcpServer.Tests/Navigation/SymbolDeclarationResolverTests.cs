@@ -146,6 +146,31 @@ public sealed class SymbolDeclarationResolverTests
     }
 
     [Fact]
+    public async Task Complete_initials_outrank_an_incidental_substring_when_only_one_suggestion_fits()
+    {
+        using var ctx = Fixture.Create("""
+            public class Writer { public void WriteClassicProjectAsync() { } }
+            public interface ICliProgressReporter { }
+            """);
+
+        var groups = await DefinitionSuggestions.FindAsync(ctx.Solution, "ICPR", null, 1, CancellationToken.None);
+
+        Assert.Equal("ICliProgressReporter", Assert.Single(Assert.Single(groups)).Name);
+    }
+
+    [Fact]
+    public async Task Suggestions_honor_cancellation_and_do_not_change_exact_resolution()
+    {
+        using var ctx = Fixture.Create("public class Widget { }");
+        var (symbols, error) = await SymbolDeclarationResolver.ResolveDeclarationsAsync(ctx.Solution, "Wid", SymbolFilter.Type);
+        Assert.Empty(symbols);
+        Assert.Null(error);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            DefinitionSuggestions.FindAsync(ctx.Solution, "Wid", SymbolKind.NamedType, 5, new CancellationToken(canceled: true)));
+    }
+
+    [Fact]
     public void NormalizeFqn_strips_global_and_empty_parens()
     {
         Assert.Equal("Demo.Widget.DoWork", SymbolDeclarationResolver.NormalizeFqn("global::Demo.Widget.DoWork()"));

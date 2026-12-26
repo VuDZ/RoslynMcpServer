@@ -164,8 +164,13 @@ Each compiler diagnostic includes severity, **line**, **column**, an ID such as 
 <summary><code>get_decompiled_class_skeleton</code> — Returns a signatures-only skeleton (public/protected fields/properties/methods) for one type from a referenced assembly.</summary>
 
 **Parameters:**
-- `assemblyName: string?` / `assemblyPath: string?` — same as `explore_assembly` (one required).
-- `fullTypeName: string` (e.g. `Microsoft.AspNetCore.Mvc.ControllerBase`)
+- `fullTypeName: string` — exact type name including the namespace, e.g. `System.TimeProvider`.
+- `project: string?` — project name or project file path to narrow the workspace references. Omit both assembly selectors when using this option.
+- `assemblyName: string?` / `assemblyPath: string?` — select an assembly explicitly as in `explore_assembly`. A DLL path works without a loaded workspace.
+
+For a BCL or NuGet type, try `fullTypeName` alone after `load_workspace`. The server checks references of loaded projects and reports the assembly, version and path. If multiple DLLs match, narrow the search with `project` or pass `assemblyPath`. For workspace source use `get_class_skeleton`. In `lite` enable the `decompile` group.
+
+Use .NET reflection names for generic and nested types, e.g. ``System.Collections.Generic.Dictionary`2+KeyCollection``. Only file references are searched. A warning about unreadable DLLs means coverage is incomplete. If a source declaration conflicts, pass the DLL path to explicitly select the external type. Source-generated declarations can be missed.
 </details>
 
 <details>
@@ -214,6 +219,8 @@ For `[Register(Lifetime.Shared)]`, Roslyn can bind `Lifetime` while the caller l
 - `overflowCursor: string?` — next in-memory overflow chunk; does not start a new search
 
 **Behavior:** Locations beyond `maxResults` are stored in-process behind a cursor (not silent drop; not a host `%Temp%` path). Unknown/expired cursor → human error. File+line mode uses the same cursor scheme.
+
+When a simple name of at least three characters has no exact match, the server can suggest up to five source declarations by substring or CamelCase initials. For example, `ProgressRep` or `ICPR` can suggest `ICliProgressReporter`. Suggestions respect `symbolKind` and `maxResults`. Retry with an exact name from the list. Qualified names, files and positions keep their strict lookup. For external type signatures pass the full name to `get_decompiled_class_skeleton`.
 
 Use `find_symbol_definition` to locate a C# declaration in the loaded solution. For text matches across files, use `search_code`. Roslyn sees saved changes to existing `.cs` files without a reset and ignores unsaved editor buffers. Omit `filePath` and `line` for a solution-wide name search. A file without a line must contain one matching declaration. The result lists every source location, including partial declarations, with columns and fully qualified names. Ambiguous results include qualified names and identifier coordinates. To resolve a position, pass `filePath`, `line` and either `column` or a name that matches one identifier on the line.
 

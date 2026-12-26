@@ -110,6 +110,94 @@ public sealed class NavigationToolsTests
     }
 
     [Fact]
+    public async Task Definition_miss_suggests_substrings_and_initials_with_one_linked_location()
+    {
+        await using var fixture = await Fixture.CreateAsync(
+            additionalSource: """
+                namespace Demo;
+                public interface ICliProgressReporter { }
+                """,
+            linkAdditionalSource: true);
+
+        foreach (var query in new[] { "ProgressRep", "pRoGrEsSrEp", "ICPR", "cpr" })
+        {
+            var result = await fixture.Tools.FindSymbolDefinition(query);
+            Assert.Contains($"Symbol `{query}` was not found", result, StringComparison.Ordinal);
+            Assert.Contains("Suggestions only (no exact match)", result, StringComparison.Ordinal);
+            Assert.DoesNotContain("declaration entry matching", result, StringComparison.Ordinal);
+            var row = Assert.Single(result.Split('\n'), line => line.StartsWith("- ", StringComparison.Ordinal));
+            Assert.Contains("Type (Interface) `Demo.ICliProgressReporter` | Projects: App, Linked", row, StringComparison.Ordinal);
+            Assert.Contains("Implementations.cs:2`", row, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task Definition_suggestions_filter_kind_and_rank_distinct_names_before_capping()
+    {
+        await using var fixture = await Fixture.CreateAsync(additionalSource: """
+            namespace Demo;
+            public class Pulse { }
+            public class Pulses
+            {
+                public int PulseCount { get; set; }
+                public void OnPulse() { }
+                public void PulseB() { }
+                public void PulseA(int x) { }
+                public void PulseA() { }
+                public void GetPulse() { }
+                public void PulseNow() { }
+                public void SetPulse() { }
+            }
+            """);
+
+        var exact = await fixture.Tools.FindSymbolDefinition("pulse");
+        Assert.Contains("Full name: Demo.Pulse", exact, StringComparison.Ordinal);
+        Assert.DoesNotContain("Suggestions", exact, StringComparison.Ordinal);
+
+        var expected = new[] { "PulseA", "PulseB", "PulseNow", "OnPulse", "GetPulse" };
+        foreach (var limit in new[] { 1, 2, 50 })
+        {
+            var result = await fixture.Tools.FindSymbolDefinition("Pulse", symbolKind: "method", maxResults: limit);
+            Assert.Contains("no matching method declarations", result, StringComparison.Ordinal);
+            Assert.DoesNotContain("overflowCursor", result, StringComparison.Ordinal);
+            var rows = result.Split('\n').Where(line => line.StartsWith("- ", StringComparison.Ordinal));
+            Assert.Equal(expected.Take(limit).Select(name => $"Demo.Pulses.{name}"), rows.Select(row => row.Split('`')[1]));
+        }
+    }
+
+    [Fact]
+    public async Task Definition_suggestions_are_exclusive_to_simple_name_misses()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var tools = fixture.Tools;
+        var (line, column) = fixture.Position("Widget");
+        var exact = await tools.FindSymbolDefinition("Widget", maxResults: 1);
+        var cursor = exact.Split('`').Single(part => Guid.TryParseExact(part, "N", out _));
+        var qualified = await tools.FindSymbolDefinition("Demo.Wid");
+        Assert.Contains("No declaration matches FQN", qualified, StringComparison.Ordinal);
+        Assert.Contains("`get_decompiled_class_skeleton` with `fullTypeName`", qualified, StringComparison.Ordinal);
+        Assert.Contains("`enable_tool_group` with group `decompile`", qualified, StringComparison.Ordinal);
+
+        foreach (var result in new[]
+        {
+            qualified,
+            await tools.FindSymbolDefinition("global::Wid"),
+            await tools.FindSymbolDefinition("Wi"),
+            await tools.FindSymbolDefinition("NoSuchDeclaration"),
+            await tools.FindSymbolDefinition("Wid", fixture.SourcePath),
+            await tools.FindSymbolDefinition("Wid", fixture.SourcePath, line, column),
+            await tools.FindSymbolDefinition("Wid", overflowCursor: cursor),
+            await tools.FindSymbolDefinition("Demo.Widget", symbolKind: "property"),
+            await tools.FindSymbolReferences("Wid"),
+            await tools.FindUsages("Wid"),
+            await tools.FindImplementations("Wid"),
+        })
+        {
+            Assert.DoesNotContain("Suggestions", result, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public async Task Missing_file_in_loaded_workspace_does_not_prompt_another_load()
     {
         await using var fixture = await Fixture.CreateAsync();

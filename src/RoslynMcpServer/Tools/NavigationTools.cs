@@ -229,8 +229,8 @@ public sealed class NavigationTools
 
     [McpServerTool(Name = "find_symbol_definition", Title = "Find symbol definitions in workspace")]
     [Description(
-        "Find C# declarations in the loaded workspace by name, unique file declaration or position. "
-        + "Name/FQN searches source only. A position can identify a metadata symbol. Linked declarations list their projects.")]
+        "Find C# declarations in workspace source by name/FQN, unique file declaration or position. "
+        + "Simple-name misses may suggest related names. Positions support metadata. Linked declarations list projects.")]
     public async Task<string> FindSymbolDefinition(
         [Description("Simple name (case-sensitive in a file) or exact FQN. Optional with filePath+line+column.")]
         string? symbolName = null,
@@ -375,6 +375,14 @@ public sealed class NavigationTools
 
                 if (resolveError is not null)
                 {
+                    var normalized = SymbolDeclarationResolver.NormalizeFqn(trimmedName);
+                    if (normalized.Contains('.') && !normalized.EndsWith('.'))
+                    {
+                        resolveError += Environment.NewLine
+                            + "For an external type, try `get_decompiled_class_skeleton` with `fullTypeName`. "
+                            + "In lite, use `enable_tool_group` with group `decompile` first.";
+                    }
+
                     return ToolTelemetry.TraceFailureAndReturn(
                         nameof(FindSymbolDefinition),
                         _solutionManager.WithDiskSyncNotes(resolveError));
@@ -384,11 +392,25 @@ public sealed class NavigationTools
                 if (symbols.Count == 0)
                 {
                     var kind = symbolKind?.Trim() ?? "type or member";
+                    var (suggestions, _) = await WorkspaceAnalyzerSanitizer.WithSanitizedRetryAsync(
+                        async sol =>
+                        {
+                            var groups = await DefinitionSuggestions.FindAsync(
+                                sol,
+                                trimmedName,
+                                requestedKind,
+                                resolvedMax,
+                                cancellationToken).ConfigureAwait(false);
+                            return DefinitionLocationFormatter.FormatSuggestions(sol, groups);
+                        },
+                        () => _solutionManager.GetSanitizedPublishedSolution(),
+                        solution,
+                        cancellationToken).ConfigureAwait(false);
                     return ToolTelemetry.TraceAndReturn(
                         nameof(FindSymbolDefinition),
                         _solutionManager.WithDiskSyncNotes(
                             $"Symbol `{trimmedName}` was not found in the current solution (no matching {kind} declarations)."
-                            + Environment.NewLine + SymbolDeclarationResolver.NameSearchGuidance));
+                            + Environment.NewLine + SymbolDeclarationResolver.NameSearchGuidance + suggestions));
                 }
             }
 

@@ -343,41 +343,61 @@ public sealed class CodeAnalysisTools
     }
 
     [McpServerTool(Name = "get_decompiled_class_skeleton", Title = "Get decompiled type skeleton")]
-    [Description(
-        "Signatures-only skeleton of a type in an external assembly. Not for workspace source — use get_class_skeleton. "
-        + "load_workspace is required when using assemblyName only.")]
-    public Task<string> GetDecompiledClassSkeleton(
-        [Description("Assembly simple name without .dll. Omit when assemblyPath is set.")] string? assemblyName = null,
-        [Description("Absolute path to a .dll. Bypasses workspace resolve.")] string? assemblyPath = null,
-        [Description("Full type name with namespace.")] string fullTypeName = "",
+    [Description("External type signatures. Uses loaded project references by default. Supply assemblyPath for standalone use.")]
+    public async Task<string> GetDecompiledClassSkeleton(
+        [Description("Assembly simple name. Requires load_workspace.")] string? assemblyName = null,
+        [Description("Absolute DLL path. Takes precedence over assemblyName.")] string? assemblyPath = null,
+        [Description("Exact reflection name, e.g. System.TimeProvider.")] string fullTypeName = "",
+        [Description("Exact project name or project file path. Omit with assemblyName or assemblyPath.")] string? project = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
             if (string.IsNullOrWhiteSpace(fullTypeName))
             {
-                return Task.FromResult(ToolTelemetry.TraceFailureAndReturn(nameof(GetDecompiledClassSkeleton), "Error: `fullTypeName` is empty."));
+                return ToolTelemetry.TraceFailureAndReturn(nameof(GetDecompiledClassSkeleton), "Error: `fullTypeName` is empty.");
+            }
+
+            var byType = string.IsNullOrWhiteSpace(assemblyName) && string.IsNullOrWhiteSpace(assemblyPath);
+            if (!byType && project is not null)
+            {
+                return ToolTelemetry.TraceFailureAndReturn(
+                    nameof(GetDecompiledClassSkeleton),
+                    "Error: `project` cannot be combined with `assemblyName` or `assemblyPath`.");
+            }
+
+            using var references = byType ? new WorkspaceAssemblyResolver(cancellationToken) : null;
+            if (byType)
+            {
+                await _solutionManager.EnsureDiskChangesAppliedAsync(cancellationToken).ConfigureAwait(false);
             }
 
             var solution = _solutionManager.GetCurrentSolution();
-            var resolved = AssemblyReferenceResolver.Resolve(solution, assemblyName, assemblyPath);
+            var resolved = references is null
+                ? AssemblyReferenceResolver.Resolve(solution, assemblyName, assemblyPath)
+                : await references.ResolveTypeAsync(
+                    solution,
+                    _solutionManager.GetLoadedWorkspacePath(),
+                    project,
+                    fullTypeName).ConfigureAwait(false);
+            var warning = references is { UnreadableReferences: > 0 }
+                ? $" Unreadable assembly references skipped: {references.UnreadableReferences}."
+                : string.Empty;
             if (!resolved.Success)
             {
-                return Task.FromResult(ToolTelemetry.TraceFailureAndReturn(nameof(GetDecompiledClassSkeleton), resolved.ErrorMessage!));
+                return ToolTelemetry.TraceFailureAndReturn(nameof(GetDecompiledClassSkeleton), resolved.ErrorMessage + warning);
             }
 
             var dllPath = resolved.DllPath!;
             cancellationToken.ThrowIfCancellationRequested();
-            var session = DecompilerHost.Create(dllPath);
-            var decompiler = session.Decompiler;
-            var typeInfo = decompiler.TypeSystem.MainModule.Compilation.FindType(new FullTypeName(fullTypeName));
-            var typeDefinition = typeInfo?.GetDefinition();
-            if (typeDefinition is null)
+            var session = byType ? null : DecompilerHost.Create(dllPath);
+            var module = (session?.Decompiler.TypeSystem ?? references!.CreateTypeSystem(dllPath)).MainModule;
+            var typeDefinition = module.Compilation.FindType(new FullTypeName(fullTypeName))?.GetDefinition();
+            if (typeDefinition is null || (byType && typeDefinition.ParentModule != module))
             {
-                return Task.FromResult(
-                    ToolTelemetry.TraceFailureAndReturn(
-                        nameof(GetDecompiledClassSkeleton),
-                        $"Type `{fullTypeName}` was not found in assembly `{Path.GetFileName(dllPath)}`."));
+                return ToolTelemetry.TraceFailureAndReturn(
+                    nameof(GetDecompiledClassSkeleton),
+                    $"Type `{fullTypeName}` was not found in assembly `{Path.GetFileName(dllPath)}`.");
             }
 
             var typeName = BuildTypeName(typeDefinition.Name, typeDefinition.TypeParameters.Select(tp => tp.Name));
@@ -404,6 +424,11 @@ public sealed class CodeAnalysisTools
                 .ToList();
 
             var sb = new StringBuilder();
+            if (byType)
+            {
+                sb.AppendLine($"// External assembly: {module.AssemblyName}, Version={module.AssemblyVersion} at `{dllPath}`{warning}");
+            }
+
             if (namespaceName is not null)
             {
                 sb.Append("namespace ").Append(namespaceName).AppendLine(";");
@@ -476,22 +501,21 @@ public sealed class CodeAnalysisTools
             }
 
             sb.AppendLine("}");
-            return Task.FromResult(
-                ToolTelemetry.TraceAndReturn(
-                    nameof(GetDecompiledClassSkeleton),
-                    AppendUnresolvedReferencesNote(sb.ToString().TrimEnd(), session)));
+            var unresolved = session?.UnresolvedReferences ?? references!.UnresolvedReferences;
+            return ToolTelemetry.TraceAndReturn(
+                nameof(GetDecompiledClassSkeleton),
+                AppendUnresolvedReferencesNote(sb.ToString().TrimEnd(), unresolved));
         }
         catch (OperationCanceledException)
         {
-            return Task.FromResult(ToolTelemetry.TraceFailureAndReturn(nameof(GetDecompiledClassSkeleton), "GetDecompiledClassSkeleton was cancelled."));
+            return ToolTelemetry.TraceFailureAndReturn(nameof(GetDecompiledClassSkeleton), "GetDecompiledClassSkeleton was cancelled.");
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "GetDecompiledClassSkeleton failed for {AssemblyName}::{FullTypeName}", assemblyName, fullTypeName);
-            return Task.FromResult(
-                ToolTelemetry.TraceFailureAndReturn(
-                    nameof(GetDecompiledClassSkeleton),
-                    FormatDecompilerToolError(assemblyName, assemblyPath, $"Failed to build skeleton for `{fullTypeName}`", ex)));
+            return ToolTelemetry.TraceFailureAndReturn(
+                nameof(GetDecompiledClassSkeleton),
+                FormatDecompilerToolError(assemblyName, assemblyPath, $"Failed to build skeleton for `{fullTypeName}`", ex));
         }
     }
 
@@ -670,9 +694,12 @@ public sealed class CodeAnalysisTools
         return $"{preamble} from `{dllHint}`: {detail}";
     }
 
-    private static string AppendUnresolvedReferencesNote(string payload, DecompilerSession session)
+    private static string AppendUnresolvedReferencesNote(string payload, DecompilerSession session) =>
+        AppendUnresolvedReferencesNote(payload, session.UnresolvedReferences);
+
+    private static string AppendUnresolvedReferencesNote(string payload, IReadOnlyList<string> unresolved)
     {
-        var note = DecompilerHost.FormatUnresolvedReferencesNote(session.UnresolvedReferences);
+        var note = DecompilerHost.FormatUnresolvedReferencesNote(unresolved);
         return note.Length == 0 ? payload : $"{payload}{Environment.NewLine}{Environment.NewLine}{note}";
     }
 
