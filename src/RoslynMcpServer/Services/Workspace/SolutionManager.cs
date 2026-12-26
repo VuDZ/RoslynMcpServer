@@ -231,7 +231,7 @@ public sealed class SolutionManager
     internal BuildHostOptimizationSettings BuildHostOptimizationSettings { get; set; }
 
     /// <summary>The prewarm of the last fresh load, if one was started; it never faults.</summary>
-    internal Task? SearchPrewarmTask { get; private set; }
+    internal Task<(string Outcome, TimeSpan Elapsed)>? SearchPrewarmTask { get; private set; }
 
     /// <summary>Test seam: runs before each project of the search prewarm, so a test can hold it mid-work.</summary>
     internal Func<CancellationToken, Task>? BeforeSearchPrewarmProjectForTests { get; set; }
@@ -370,10 +370,8 @@ public sealed class SolutionManager
                 return null;
             }
 
-            return solution.Projects
-                .SelectMany(p => p.Documents)
-                .FirstOrDefault(d =>
-                    string.Equals(Path.GetFullPath(d.FilePath ?? string.Empty), fullFilePath, _pathComparison));
+            var id = WorkspaceDocumentPaths.Sources(solution, _pathComparison)[fullFilePath].FirstOrDefault();
+            return id is null ? null : solution.GetDocument(id);
         }
         finally
         {
@@ -744,6 +742,57 @@ public sealed class SolutionManager
         try
         {
             await WriteTrackedTextUnderLockAsync(fullPath, text, encoding, payload: null, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _workspaceLock.Release();
+        }
+    }
+
+    internal WorkspaceIndexStatus? TryGetIndexStatus(Solution? published)
+    {
+        // Never queue a status request behind a load, a reset or a disk flush.
+        if (published is null || !_workspaceLock.Wait(0))
+        {
+            return null;
+        }
+
+        try
+        {
+            if (!ReferenceEquals(published, _solution))
+            {
+                return null;
+            }
+
+            var prewarm = SearchPrewarmEnabled ? "not started" : "disabled";
+            TimeSpan? elapsed = null;
+            if (SearchPrewarmTask is { } task)
+            {
+                if (task.IsCompletedSuccessfully)
+                {
+                    var result = task.Result;
+                    prewarm = result.Outcome;
+                    // The worker can be paused between taking its final timestamp and publishing the task result.
+                    elapsed = result.Elapsed < _searchPrewarmObserved ? _searchPrewarmObserved : result.Elapsed;
+                }
+                else
+                {
+                    prewarm = task.IsFaulted ? "failure" : task.IsCanceled ? "cancelled" : "running";
+                    _searchPrewarmObserved = Stopwatch.GetElapsedTime(_searchPrewarmStarted);
+                    elapsed = _searchPrewarmObserved;
+                }
+            }
+
+            return new WorkspaceIndexStatus(
+                prewarm,
+                elapsed,
+                _dirtySourcePaths.Count,
+                _dirtyNonCSharpPaths.Count,
+                RefreshAllDocumentsPending,
+                Baseline.CaptureStatus,
+                Baseline.Assemblies.FirstReadStatus,
+                Baseline.RequiresFullScan,
+                GetProjectGraphStaleDetails());
         }
         finally
         {
@@ -2490,9 +2539,9 @@ public sealed class SolutionManager
         var complete = true;
         foreach (var (path, text, encoding) in savedTexts)
         {
-            var documentIds = FindUserDocumentIdsForPath(updated, path);
-            var hasAdditionalText = WorkspaceNonCSharpDiskSync.HasDocument(updated, path, _pathComparison);
-            if (documentIds.Count == 0 && !hasAdditionalText)
+            var documentIds = FindUserDocumentIdsForPath(original, path);
+            var additional = WorkspaceDocumentPaths.AdditionalAndConfig(original, _pathComparison)[path];
+            if (documentIds.Count == 0 && !additional.Any())
             {
                 complete = false;
                 continue;
@@ -2504,10 +2553,7 @@ public sealed class SolutionManager
                 updated = updated.WithDocumentText(documentIds, source);
             }
 
-            if (hasAdditionalText)
-            {
-                updated = WorkspaceNonCSharpDiskSync.ApplyPath(updated, path, source, _pathComparison);
-            }
+            updated = WorkspaceNonCSharpDiskSync.ApplyPath(updated, additional, source);
         }
 
         if (!ReferenceEquals(updated, original))
@@ -2735,7 +2781,16 @@ public sealed class SolutionManager
         var cancellation = new CancellationTokenSource();
         var beforeProject = BeforeSearchPrewarmProjectForTests;
         _searchPrewarmCancellation = cancellation;
-        SearchPrewarmTask = Task.Run(() => SearchIndexPrewarm.RunAsync(solution, _logger, beforeProject, cancellation.Token));
+        // Both live and final status include queueing and logging. The log measures only the worker's own work.
+        var started = Stopwatch.GetTimestamp();
+        _searchPrewarmStarted = started;
+        _searchPrewarmObserved = TimeSpan.Zero;
+        SearchPrewarmTask = Task.Run(async () =>
+        {
+            var result = await SearchIndexPrewarm.RunAsync(solution, _logger, beforeProject, cancellation.Token)
+                .ConfigureAwait(false);
+            return (result.Outcome, Stopwatch.GetElapsedTime(started));
+        });
     }
 
     /// <summary>
@@ -2757,8 +2812,10 @@ public sealed class SolutionManager
             return;
         }
 
+        var prewarm = SearchPrewarmTask;
+        SearchPrewarmTask = null;
         cancellation.Cancel();
-        if (SearchPrewarmTask is { } prewarm)
+        if (prewarm is not null)
         {
             try
             {
@@ -3673,22 +3730,11 @@ public sealed class SolutionManager
 
     private bool IsMissingOnDisk(string fullPath) => _missingOnDiskPaths.ContainsKey(fullPath);
 
-    private IReadOnlyList<DocumentId> FindUserDocumentIdsForPath(Solution solution, string fullFilePath)
-    {
-        var ids = new List<DocumentId>();
-        foreach (var documentId in WorkspaceDocumentDiskSync.FindDocumentIdsForPath(
-            solution,
+    private IReadOnlyList<DocumentId> FindUserDocumentIdsForPath(Solution solution, string fullFilePath) =>
+        WorkspaceDocumentDiskSync.FindUserDocumentIdsForPath(
+            WorkspaceDocumentPaths.Sources(solution, _pathComparison),
             fullFilePath,
-            _pathComparison))
-        {
-            if (WorkspaceDiskEventClassifier.SyncsUserText(_diskWatcherSession?.InputMap, fullFilePath, documentId))
-            {
-                ids.Add(documentId);
-            }
-        }
-
-        return ids;
-    }
+            _diskWatcherSession?.InputMap);
 
     private static IReadOnlyList<WorkspaceDiagnostic> CollectDiagnostics(
         MSBuildWorkspace workspace,
@@ -3790,5 +3836,7 @@ public sealed class SolutionManager
     private long _successfulPhysicalWorkspaceLoads;
     private string? _loadedPath;
     private volatile bool _workspaceLoadInProgress;
+    private long _searchPrewarmStarted;
+    private TimeSpan _searchPrewarmObserved;
     private CancellationTokenSource? _searchPrewarmCancellation;
 }

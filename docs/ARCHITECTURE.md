@@ -111,6 +111,10 @@ Roslyn's persistent storage (`SQLitePersistentStorageService`) keeps syntax inde
 
 After a fresh load publishes its solution, `SolutionManager` starts `SearchIndexPrewarm` in the background: `SymbolFinder.FindSourceDeclarationsAsync` per project with a name no C# or VB declaration can have, so Roslyn checks or builds every document's syntax index and creates no compilation. Later snapshots share the document states, so the indexes serve them. A new load and `ClearWorkspaceAsync` cancel it; it logs one `workspace_search_prewarm` line and never throws. `ROSLYN_MCP_SEARCH_PREWARM=0` turns it off; the test factory turns it off for all tests except `SearchIndexPrewarmTests`. It is not started for the opt-in analyzer shadow-copy path. [Index storage and prewarm measurements](workspace-load-performance/epoch-0-stage-measurement/evidence/task-14-roslyn-index-storage.md)
 
+`WorkspaceDocumentPaths` groups document IDs by normalized full path in the order of the projects and their documents. A direct Roslyn file-path lookup can miss a linked spelling containing `..`, even when another document has the exact path. Source and additional/config document lookups are built independently on first access, with the caller's path comparison. A weak key ties each lookup to its immutable `Solution`. A text-only batch uses the starting IDs throughout the batch and applies each text to the current snapshot. A new snapshot can incur another linear pass on first use.
+
+`get_mcp_server_info` reports observed prewarm progress, document entries, pending sync, TIA preparation and project graph signals. It does not start a load or flush changes. If the workspace lock is busy or publication changes, it omits the detailed snapshot. Prewarm completion does not prove that the persistent SQLite cache is active.
+
 ## Main execution paths
 
 ### Semantic navigation and diagnostics

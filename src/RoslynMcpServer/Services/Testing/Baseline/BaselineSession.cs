@@ -21,6 +21,11 @@ internal sealed class BaselineSession
             }
         }
     }
+
+    internal string CaptureStatus => _captureStatus;
+
+    internal bool RequiresFullScan => Volatile.Read(ref _requiresFullScan);
+
     internal Func<BaselineDocumentKey, CancellationToken, Task>? BeforeReadForTests { get; set; }
     internal Func<BaselineDocumentKey, CancellationToken, Task>? BeforeCommitForTests { get; set; }
 
@@ -208,6 +213,7 @@ internal sealed class BaselineSession
             _pendingObservationGap = false;
             work = new CaptureWork(solution, inventory, _generation, _publishedAtUtc,
                 BeforeReadForTests, BeforeCommitForTests);
+            _captureStatus = "running";
             _captureCancellation = work.Cancellation;
             // This completion task contains no Solution; retaining a completed worker task could retain its async locals.
             _captureTask = work.Completion.Task;
@@ -359,6 +365,11 @@ internal sealed class BaselineSession
         var assemblies = Assemblies.Interrupt();
         _requiresFullScan |= _workspacePath != null;
         var result = (_captureCancellation, !_captureTask.IsCompleted, assemblies);
+        if (_captureCancellation is not null)
+        {
+            _captureStatus = "cancelled";
+        }
+
         _captureCancellation = null;
         return result;
     }
@@ -437,6 +448,7 @@ internal sealed class BaselineSession
             {
                 if (ReferenceEquals(_captureCancellation, work.Cancellation))
                 {
+                    _captureStatus = outcome;
                     _captureCancellation = null;
                 }
             }
@@ -610,6 +622,7 @@ internal sealed class BaselineSession
     private DateTime _publishedAtUtc;
     private bool _requiresFullScan;
     private bool _hasObservationGap;
+    private volatile string _captureStatus = "not started";
     private CancellationTokenSource? _captureCancellation;
     private Task _captureTask = Task.CompletedTask;
 }

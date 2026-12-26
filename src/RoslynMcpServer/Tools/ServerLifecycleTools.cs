@@ -42,8 +42,9 @@ public sealed class ServerLifecycleTools
         // The plugin start pass registers its report in this container; a host built without that pass has
         // none and has no plugin to report.
         var pluginStartup = _services.GetService<PluginStartup.Report>() ?? PluginStartup.Report.Empty;
+        var solution = _solutionManager.GetCurrentSolution();
         var info = McpServerInfoHelper.BuildInfoMarkdown(
-            _solutionManager.GetCurrentSolution(),
+            solution,
             _activation,
             _solutionManager.FileSettings,
             _solutionManager.WorkspaceLoadSource,
@@ -51,11 +52,8 @@ public sealed class ServerLifecycleTools
             _solutionManager.LastLazyLoadFailureReport,
             pluginStartup,
             _solutionManager.DiskWatcherStatus,
-            _solutionManager.SuccessfulPhysicalWorkspaceLoads);
-        if (_solutionManager.GetProjectGraphStaleDetails() is { } details)
-        {
-            info += Environment.NewLine + Environment.NewLine + details;
-        }
+            _solutionManager.SuccessfulPhysicalWorkspaceLoads,
+            _solutionManager.TryGetIndexStatus(solution));
 
         return Task.FromResult(ToolTelemetry.TraceAndReturn(nameof(GetMcpServerInfo), info));
     }

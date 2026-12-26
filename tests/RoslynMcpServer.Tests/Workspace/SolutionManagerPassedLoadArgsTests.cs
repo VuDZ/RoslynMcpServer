@@ -65,11 +65,14 @@ public sealed class SolutionManagerPassedLoadArgsTests : IDisposable
         {
             var initial = await tools.GetMcpServerInfo();
             AssertLoadCount(initial, 0);
+            Assert.Contains("Workspace indexes:** no published solution", initial);
             Assert.Matches(@"(?m)^- \*\*Process working set:\*\* [0-9]+\.[0-9] MiB\r?$", initial);
             Assert.Null(manager.GetCurrentSolution());
 
             await manager.LoadAsync(_csprojPath);
-            AssertLoadCount(await tools.GetMcpServerInfo(), 1);
+            var loaded = await tools.GetMcpServerInfo();
+            AssertLoadCount(loaded, 1);
+            Assert.Contains("Search index prewarm:** disabled", loaded);
 
             await manager.LoadAsync(_csprojPath);
             Assert.True(manager.LastLoadWasCacheHit);
@@ -79,7 +82,10 @@ public sealed class SolutionManagerPassedLoadArgsTests : IDisposable
             AssertLoadCount(await tools.GetMcpServerInfo(), 1);
 
             await manager.ClearWorkspaceAsync();
-            AssertLoadCount(await tools.GetMcpServerInfo(), 1);
+            var cleared = await tools.GetMcpServerInfo();
+            AssertLoadCount(cleared, 1);
+            Assert.Contains("Workspace indexes:** no published solution", cleared);
+            Assert.DoesNotContain("TIA baseline:", cleared);
             Assert.Null(manager.GetCurrentSolution());
 
             await manager.LoadAsync(_csprojPath);
@@ -94,6 +100,67 @@ public sealed class SolutionManagerPassedLoadArgsTests : IDisposable
             $"- **Physical workspace loads without blocking diagnostics (since server start):** {count}{Environment.NewLine}",
             info,
             StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Server_info_observes_workers_without_waiting_or_flushing_their_workspace(bool fail)
+    {
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddRoslynMcpServerTools(new McpToolProfileOptions { Profile = "lite" });
+        using var host = builder.Build();
+        var manager = host.Services.GetRequiredService<SolutionManager>();
+        var tools = host.Services.GetRequiredService<ServerLifecycleTools>();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.SearchPrewarmEnabled = true;
+        manager.BeforeSearchPrewarmProjectForTests = WaitAsync;
+        manager.Baseline.BeforeReadForTests = (_, token) => WaitAsync(token);
+        manager.Baseline.Assemblies.BeforeFirstReadForTests = (_, token) => WaitAsync(token);
+        try
+        {
+            var solution = await manager.LoadAsync(_csprojPath);
+            manager.SilenceDiskWatchersForTests();
+            var running = await tools.GetMcpServerInfo();
+            Assert.Matches(@"Search index prewarm:\*\* running \(\d+ ms\)", running);
+            Assert.Contains("Roslyn SQLite cache:** unknown", running);
+            Assert.Contains($"Source documents:** {solution.Projects.Single().DocumentIds.Count} project entries", running);
+            Assert.Contains("TIA baseline:** source capture=running, assembly read=running", running);
+            Assert.Contains("Project graph:** no stale signals", running);
+
+            release.TrySetResult();
+            await Task.WhenAll(manager.SearchPrewarmTask!, manager.Baseline.CaptureTask, manager.Baseline.Assemblies.FirstReadTask);
+            var outcome = fail ? "failure" : "success";
+            var finished = await tools.GetMcpServerInfo();
+            Assert.Matches($@"Search index prewarm:\*\* {outcome} \(\d+ ms\)", finished);
+            Assert.Contains($"TIA baseline:** source capture={outcome}, assembly read={outcome}", finished);
+            Assert.DoesNotContain("private worker detail", finished);
+
+            manager.NotifyDiskWatcherChange(manager.DiskWatcherSession!,
+                new FileSystemEventArgs(WatcherChangeTypes.Changed, _root, "Class1.cs"));
+            manager.RequestRefreshAllDocumentsForTests();
+            manager.NoteUnrepresentableSourcePath(Path.Combine(_root, "New.cs"));
+            var pending = await tools.GetMcpServerInfo();
+            Assert.Contains("Pending sync:** C# paths=1, other paths=0, full refresh=yes", pending);
+            Assert.Contains("Project graph:** may be stale", pending);
+            Assert.Contains("### Stale workspace", pending);
+            Assert.True(manager.RefreshAllDocumentsPending);
+            Assert.Contains(Path.Combine(_root, "Class1.cs"), manager.GetPendingDirtySourcePaths());
+        }
+        finally
+        {
+            release.TrySetResult();
+            await manager.ClearWorkspaceAsync();
+        }
+
+        async Task WaitAsync(CancellationToken token)
+        {
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(30), token);
+            if (fail)
+            {
+                throw new InvalidOperationException("private worker detail");
+            }
+        }
     }
 
     [Fact]

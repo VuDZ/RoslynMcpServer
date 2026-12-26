@@ -735,6 +735,13 @@ When a workspace warning appears, check here for the reason and first recorded p
 Use after `dotnet publish` to verify the MCP host picked up the new binary. Expect the `Version` from `RoslynMcpServer.csproj`, **55** built-in tools on `full`, or **17** on `lite` without extra groups.
 The report includes the server process working set and the number of physical loads that published a nonempty workspace without blocking diagnostics since startup. An incomplete graph can still answer semantic queries. A change to an unindexed file alone appears in server info and forces reevaluation at the next load without a repeated membership warning on symbol lookups. The count persists across cache hits and `reset_workspace`.
 
+Use `get_mcp_server_info` to check progress without loading a workspace, applying pending edits or waiting for background jobs. During a load or a busy workspace operation, retry for details. Once a solution is published, the report covers the following areas.
+
+- Search index prewarm status and elapsed time when available. The configured switch and the actual run can differ. The analyzer shadow-copy load path skips prewarm. Roslyn does not report whether SQLite is active, so its status is `unknown`.
+- Source document entries across projects. A linked file counts once per project entry. Pending path counts and the full refresh flag describe work awaiting disk synchronization.
+- The initial source capture and assembly read for test impact analysis (TIA). Worker success does not guarantee complete inputs. The full scan flag belongs to TIA and is separate from pending disk synchronization.
+- Project graph warnings. If the graph may be stale, call `load_workspace` to reevaluate it. No recorded signal is a statement about observed events only.
+
 </details>
 
 <details>

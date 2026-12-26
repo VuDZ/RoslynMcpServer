@@ -43,20 +43,21 @@ internal static class SearchIndexPrewarm
     }
 
     /// <summary>Never throws: the outcome, including cancellation and failure, goes to one log line.</summary>
-    public static Task RunAsync(Solution solution, ILogger logger, CancellationToken cancellationToken) =>
+    public static Task<(string Outcome, TimeSpan Elapsed)> RunAsync(Solution solution, ILogger logger, CancellationToken cancellationToken) =>
         RunAsync(solution, logger, beforeProject: null, cancellationToken);
 
     /// <summary>
     /// Same as <see cref="RunAsync(Solution, ILogger, CancellationToken)"/>; <paramref name="beforeProject"/>
     /// runs before each project, so a test can hold the prewarm in the middle of its work.
     /// </summary>
-    internal static async Task RunAsync(
+    internal static async Task<(string Outcome, TimeSpan Elapsed)> RunAsync(
         Solution solution,
         ILogger logger,
         Func<CancellationToken, Task>? beforeProject,
         CancellationToken cancellationToken)
     {
         var started = Stopwatch.GetTimestamp();
+        TimeSpan elapsed;
         var completedProjects = 0;
         var outcome = "failure";
         string? error = null;
@@ -92,15 +93,18 @@ internal static class SearchIndexPrewarm
         }
         finally
         {
+            elapsed = Stopwatch.GetElapsedTime(started);
             logger.LogInformation("workspace_search_prewarm {Json:l}", JsonSerializer.Serialize(new
             {
                 outcome,
-                elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                elapsedMs = elapsed.TotalMilliseconds,
                 projects = solution.ProjectIds.Count,
                 completedProjects,
                 error,
             }));
         }
+
+        return (outcome, elapsed);
     }
 
     // C# and VB identifiers cannot contain '-', so no declaration matches and no compilation is built.

@@ -41,6 +41,7 @@
 
 ## Backlog
 
+- [Поиск и индексы после P0](workspace-indexes-1.8/backlog.md) — 2026-12-26, предложения P1, P2 и отложенные варианты. Для реализации нужно отдельное решение.
 - [Workspace load cache v2](backlog/workspace-load-cache/README.md) — **заморожено
   2026-11-21** вместе с workspace state cache; история — в теге `archive/research-workspace-state-cache`.
 - [Индекс backlog](backlog/README.md).
@@ -51,6 +52,7 @@
 
 | Где | Что лежит |
 |---|---|
+| [Индексы и диагностика 1.8.0](workspace-indexes-1.8/README.md) | 2026-12-26 — приняты локально обе задачи P0 по поиску документов и диагностике состояния рабочей области. [Результаты](workspace-indexes-1.8/validation.md) |
 | [Подключение агента и надёжность операций в 1.8.0](agent-workflow-1.8/README.md) | 2026-12-26 — задачи 01–06 приняты локально. Проверены инструкции без шаблона, навигация, запись, проекты, синхронизация и журналы. [Результаты](agent-workflow-1.8/validation.md) |
 | [Профилирование запуска](startup/README.md) | 2026-12-26 UTC — для 1.7.11 приняты измерения запуска сервера, отчёт usage и проверка первого запроса OpenCode 2.6.7. [Результаты](startup/validation.md) |
 | [Поиск в новом чате](mcp-search-discovery/README.md) | 2026-12-22 UTC — для 1.7.7 приняты стартовые инструкции, поиск в lite и подсказки при загрузке решения. [Задача 01](mcp-search-discovery/task-01-search-med.md) и [проверка MCP и OpenCode](mcp-search-discovery/validation.md) |

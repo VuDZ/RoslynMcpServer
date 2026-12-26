@@ -37,7 +37,8 @@ public sealed class SearchIndexPrewarmTests
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
 
-        await SearchIndexPrewarm.RunAsync(solution, logger, cancellation.Token);
+        var result = await SearchIndexPrewarm.RunAsync(solution, logger, cancellation.Token);
+        Assert.Equal("cancelled", result.Outcome);
 
         using var line = Parse(logger.Messages.Single());
         Assert.Equal("cancelled", line.RootElement.GetProperty("outcome").GetString());
@@ -158,6 +159,7 @@ public sealed class SearchIndexPrewarmTests
         await manager.ClearWorkspaceAsync();
 
         Assert.True(prewarm.IsCompletedSuccessfully);
+        Assert.Null(manager.SearchPrewarmTask);
         var messages = logger.Messages.ToList();
         var line = Assert.Single(messages, message => message.StartsWith(Prefix, StringComparison.Ordinal));
         using var json = Parse(line);
@@ -189,6 +191,7 @@ public sealed class SearchIndexPrewarmTests
             Assert.True(firstPrewarm.IsCompletedSuccessfully);
             Assert.NotSame(firstPrewarm, manager.SearchPrewarmTask);
             await manager.SearchPrewarmTask!;
+            Assert.Equal("success", manager.TryGetIndexStatus(manager.GetCurrentSolution())?.Prewarm);
 
             var messages = logger.Messages.ToList();
             var lines = messages.Where(message => message.StartsWith(Prefix, StringComparison.Ordinal)).ToList();
@@ -218,15 +221,36 @@ public sealed class SearchIndexPrewarmTests
         try
         {
             manager.SearchPrewarmEnabled = true;
+            // Let the logger observe the running task after the load releases the workspace lock.
+            var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            manager.BeforeSearchPrewarmProjectForTests = token => loaded.Task.WaitAsync(token);
+            TimeSpan? elapsedDuringLog = null;
+            logger.MessageLogged += message =>
+            {
+                if (message.StartsWith(Prefix, StringComparison.Ordinal))
+                {
+                    elapsedDuringLog = manager.TryGetIndexStatus(manager.GetCurrentSolution())?.PrewarmElapsed;
+                }
+            };
+
             await manager.LoadAndPrepareAsync(project.ProjectPath, shadowCopyInSolutionAnalyzers: false, CancellationToken.None);
+            loaded.SetResult();
             var prewarm = manager.SearchPrewarmTask;
             Assert.NotNull(prewarm);
-            await prewarm;
+            var result = await prewarm;
+            Assert.NotNull(elapsedDuringLog);
+            Assert.True(result.Elapsed >= elapsedDuringLog);
+            var status = manager.TryGetIndexStatus(manager.GetCurrentSolution());
+            Assert.NotNull(status);
+            Assert.Equal("success", status.Prewarm);
+            Assert.NotNull(status.PrewarmElapsed);
+            Assert.True(status.PrewarmElapsed >= elapsedDuringLog);
 
             await manager.LoadAndPrepareAsync(project.ProjectPath, shadowCopyInSolutionAnalyzers: false, CancellationToken.None);
 
             Assert.True(manager.LastLoadWasCacheHit);
             Assert.Same(prewarm, manager.SearchPrewarmTask);
+            Assert.Equal(status.PrewarmElapsed, manager.TryGetIndexStatus(manager.GetCurrentSolution())?.PrewarmElapsed);
             Assert.Single(logger.Messages, message => message.StartsWith(Prefix, StringComparison.Ordinal));
         }
         finally
@@ -243,9 +267,14 @@ public sealed class SearchIndexPrewarmTests
         try
         {
             manager.SearchPrewarmEnabled = true;
+            await using var previous = await TempProject.CreateAsync();
+            var oldSolution = await manager.LoadAsync(previous.ProjectPath);
+            await manager.SearchPrewarmTask!;
             await manager.LoadAndPrepareAsync(project.ProjectPath, shadowCopyInSolutionAnalyzers: true, CancellationToken.None);
 
             Assert.Null(manager.SearchPrewarmTask);
+            Assert.Null(manager.TryGetIndexStatus(oldSolution));
+            Assert.Equal("not started", manager.TryGetIndexStatus(manager.GetCurrentSolution())?.Prewarm);
         }
         finally
         {

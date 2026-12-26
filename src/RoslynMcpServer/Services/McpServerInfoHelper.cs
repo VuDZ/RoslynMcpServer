@@ -85,7 +85,8 @@ public static class McpServerInfoHelper
         string? lazyLoadFailure,
         PluginStartup.Report? pluginStartup,
         WorkspaceDiskWatcherStatus? diskWatchers,
-        long? successfulPhysicalWorkspaceLoads)
+        long? successfulPhysicalWorkspaceLoads,
+        WorkspaceIndexStatus? indexes = null)
     {
         ArgumentNullException.ThrowIfNull(activation);
         var directories = ServerUserDirectories.FromEnvironment();
@@ -127,6 +128,7 @@ public static class McpServerInfoHelper
         {
             sb.AppendLine($"- **Process working set:** {FormatProcessWorkingSet()}");
             sb.AppendLine($"- **Physical workspace loads without blocking diagnostics (since server start):** {loadCount}");
+            AppendIndexStatus(sb, loadedSolution, loadInProgress, indexes);
         }
 
         AppendDiskWatchersSection(sb, diskWatchers);
@@ -135,7 +137,40 @@ public static class McpServerInfoHelper
 
         sb.AppendLine();
         sb.AppendLine("After code changes, publish the server and reconnect your MCP client.");
+        if (indexes?.StaleDetails is { } details && !loadInProgress)
+        {
+            sb.AppendLine();
+            sb.AppendLine(details);
+        }
+
         return sb.ToString().TrimEnd();
+    }
+
+    private static void AppendIndexStatus(
+        StringBuilder sb,
+        Solution? solution,
+        bool loading,
+        WorkspaceIndexStatus? indexes)
+    {
+        if (loading || solution is null || indexes is null)
+        {
+            var reason = loading ? "loading" : solution is null ? "no published solution" : "busy, retry for details";
+            sb.AppendLine($"- **Workspace indexes:** {reason}");
+            return;
+        }
+
+        var elapsed = indexes.PrewarmElapsed is { } time ? $" ({time.TotalMilliseconds:F0} ms)" : string.Empty;
+        sb.AppendLine($"- **Search index prewarm:** {indexes.Prewarm}{elapsed}");
+        sb.AppendLine("- **Roslyn SQLite cache:** unknown (not exposed by Roslyn)");
+        var documents = solution.Projects.Sum(project => project.DocumentIds.Count);
+        sb.AppendLine($"- **Source documents:** {documents} project entries (linked files count per project)");
+        sb.AppendLine($"- **Pending sync:** C# paths={indexes.PendingSourcePaths}, other paths={indexes.PendingOtherPaths}, "
+            + $"full refresh={(indexes.FullRefreshPending ? "yes" : "no")}");
+        sb.AppendLine($"- **TIA baseline:** source capture={indexes.SourceCapture}, assembly read={indexes.AssemblyRead}, "
+            + $"full scan required={(indexes.FullScanRequired ? "yes" : "no")}");
+        sb.AppendLine(indexes.StaleDetails is null
+            ? "- **Project graph:** no stale signals"
+            : "- **Project graph:** may be stale. Call `load_workspace` to refresh.");
     }
 
     private static void AppendServerIdentity(StringBuilder sb)

@@ -20,11 +20,18 @@ internal static class WorkspaceNonCSharpDiskSync
         ArgumentNullException.ThrowIfNull(paths);
 
         var updates = new List<KeyValuePair<string, SourceText>>();
+        ILookup<string, DocumentId>? documents = null;
         foreach (var rawPath in paths)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var fullPath = InputPathCanon.TryCanonicalize(rawPath);
-            if (fullPath is null || !File.Exists(fullPath) || !HasDocument(solution, fullPath, pathComparison))
+            if (fullPath is null || !File.Exists(fullPath))
+            {
+                continue;
+            }
+
+            documents ??= WorkspaceDocumentPaths.AdditionalAndConfig(solution, pathComparison);
+            if (!documents.Contains(fullPath))
             {
                 continue;
             }
@@ -40,7 +47,8 @@ internal static class WorkspaceNonCSharpDiskSync
                 continue;
             }
 
-            if (DocumentsMatch(solution, fullPath, diskText, pathComparison))
+            if (documents[fullPath].All(id =>
+                    Matches(solution.GetAdditionalDocument(id) ?? solution.GetAnalyzerConfigDocument(id)!, diskText)))
             {
                 continue;
             }
@@ -63,120 +71,38 @@ internal static class WorkspaceNonCSharpDiskSync
             return solution;
         }
 
+        var documents = WorkspaceDocumentPaths.AdditionalAndConfig(solution, pathComparison);
         var current = solution;
         foreach (var pair in texts)
         {
-            current = ApplyPath(current, pair.Key, pair.Value, pathComparison);
+            current = ApplyPath(current, documents[pair.Key], pair.Value);
         }
 
         return current;
     }
 
-    public static bool HasDocument(Solution solution, string fullPath, StringComparison pathComparison)
+    public static bool HasDocument(Solution solution, string fullPath, StringComparison pathComparison) =>
+        WorkspaceDocumentPaths.AdditionalAndConfig(solution, pathComparison).Contains(fullPath);
+
+    internal static Solution ApplyPath(Solution solution, IEnumerable<DocumentId> ids, SourceText text)
     {
-        return Enumerate(solution, fullPath, pathComparison).Any();
-    }
-
-    internal static Solution ApplyPath(
-        Solution solution,
-        string fullPath,
-        SourceText text,
-        StringComparison pathComparison)
-    {
-        var additionalIds = new List<DocumentId>();
-        var configIds = new List<DocumentId>();
-        foreach (var project in solution.Projects)
+        foreach (var id in ids)
         {
-            CollectChanged(project.AdditionalDocuments, fullPath, text, pathComparison, additionalIds);
-            CollectChanged(project.AnalyzerConfigDocuments, fullPath, text, pathComparison, configIds);
-        }
-
-        var current = solution;
-        foreach (var id in additionalIds)
-        {
-            current = current.WithAdditionalDocumentText(id, text);
-        }
-
-        foreach (var id in configIds)
-        {
-            current = current.WithAnalyzerConfigDocumentText(id, text);
-        }
-
-        return current;
-    }
-
-    private static void CollectChanged(
-        IEnumerable<TextDocument> documents,
-        string fullPath,
-        SourceText text,
-        StringComparison pathComparison,
-        List<DocumentId> ids)
-    {
-        foreach (var document in documents)
-        {
-            if (!PathEquals(document.FilePath, fullPath, pathComparison))
+            var additional = solution.GetAdditionalDocument(id);
+            var document = additional ?? solution.GetAnalyzerConfigDocument(id)!;
+            if (Matches(document, text.ToString()))
             {
                 continue;
             }
 
-            if (document.TryGetText(out var existing)
-                && string.Equals(existing.ToString(), text.ToString(), StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            ids.Add(document.Id);
-        }
-    }
-
-    private static bool DocumentsMatch(
-        Solution solution,
-        string fullPath,
-        string diskText,
-        StringComparison pathComparison)
-    {
-        var found = false;
-        foreach (var document in Enumerate(solution, fullPath, pathComparison))
-        {
-            found = true;
-            if (!document.TryGetText(out var existing)
-                || !string.Equals(existing.ToString(), diskText, StringComparison.Ordinal))
-            {
-                return false;
-            }
+            solution = additional is null
+                ? solution.WithAnalyzerConfigDocumentText(id, text)
+                : solution.WithAdditionalDocumentText(id, text);
         }
 
-        return found;
+        return solution;
     }
 
-    private static IEnumerable<TextDocument> Enumerate(
-        Solution solution,
-        string fullPath,
-        StringComparison pathComparison)
-    {
-        foreach (var project in solution.Projects)
-        {
-            foreach (var document in project.AdditionalDocuments)
-            {
-                if (PathEquals(document.FilePath, fullPath, pathComparison))
-                {
-                    yield return document;
-                }
-            }
-
-            foreach (var document in project.AnalyzerConfigDocuments)
-            {
-                if (PathEquals(document.FilePath, fullPath, pathComparison))
-                {
-                    yield return document;
-                }
-            }
-        }
-    }
-
-    private static bool PathEquals(string? documentPath, string fullPath, StringComparison pathComparison)
-    {
-        var canonical = InputPathCanon.TryCanonicalize(documentPath);
-        return canonical is not null && string.Equals(canonical, fullPath, pathComparison);
-    }
+    private static bool Matches(TextDocument document, string text) =>
+        document.TryGetText(out var existing) && string.Equals(existing.ToString(), text, StringComparison.Ordinal);
 }

@@ -44,17 +44,13 @@ public static class WorkspaceDocumentDiskSync
                 ? StringComparer.OrdinalIgnoreCase
                 : StringComparer.Ordinal);
 
+        ILookup<string, DocumentId>? sources = null;
         if (refreshAllDocuments)
         {
-            foreach (var project in solution.Projects)
+            sources = WorkspaceDocumentPaths.Sources(solution, pathComparison);
+            foreach (var group in sources)
             {
-                foreach (var document in project.Documents)
-                {
-                    if (!string.IsNullOrWhiteSpace(document.FilePath))
-                    {
-                        paths.Add(Path.GetFullPath(document.FilePath));
-                    }
-                }
+                paths.Add(group.Key);
             }
         }
 
@@ -95,7 +91,9 @@ public static class WorkspaceDocumentDiskSync
         foreach (var fullPath in paths)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var documentIds = FindUserDocumentIdsForPath(current, fullPath, pathComparison, inputMap);
+            // Text updates create intermediate solutions but never change the batch's document IDs.
+            sources ??= WorkspaceDocumentPaths.Sources(solution, pathComparison);
+            var documentIds = FindUserDocumentIdsForPath(sources, fullPath, inputMap);
             var exists = File.Exists(fullPath);
             if (documentIds.Count == 0)
             {
@@ -141,54 +139,13 @@ public static class WorkspaceDocumentDiskSync
         return published;
     }
 
-    internal static DocumentId? FindDocumentIdForPath(
-        Solution solution,
-        string fullFilePath,
-        StringComparison pathComparison)
-    {
-        var ids = FindDocumentIdsForPath(solution, fullFilePath, pathComparison);
-        return ids.Count == 0 ? null : ids[0];
-    }
-
-    internal static IReadOnlyList<DocumentId> FindDocumentIdsForPath(
-        Solution solution,
-        string fullFilePath,
-        StringComparison pathComparison)
-    {
-        var ids = new List<DocumentId>();
-        foreach (var project in solution.Projects)
-        {
-            foreach (var document in project.Documents)
-            {
-                var fp = document.FilePath;
-                if (fp is not null
-                    && string.Equals(Path.GetFullPath(fp), fullFilePath, pathComparison))
-                {
-                    ids.Add(document.Id);
-                }
-            }
-        }
-
-        return ids;
-    }
-
-    private static IReadOnlyList<DocumentId> FindUserDocumentIdsForPath(
-        Solution solution,
+    internal static IReadOnlyList<DocumentId> FindUserDocumentIdsForPath(
+        ILookup<string, DocumentId> sources,
         string fullPath,
-        StringComparison pathComparison,
-        WorkspaceInputMap? inputMap)
-    {
-        var ids = new List<DocumentId>();
-        foreach (var documentId in FindDocumentIdsForPath(solution, fullPath, pathComparison))
-        {
-            if (WorkspaceDiskEventClassifier.SyncsUserText(inputMap, fullPath, documentId))
-            {
-                ids.Add(documentId);
-            }
-        }
-
-        return ids;
-    }
+        WorkspaceInputMap? inputMap) =>
+        sources[fullPath]
+            .Where(id => WorkspaceDiskEventClassifier.SyncsUserText(inputMap, fullPath, id))
+            .ToArray();
 
     private static async Task<(Solution Solution, int Updated, int Unchanged)> ApplyConfirmedTextAsync(
         Solution current,

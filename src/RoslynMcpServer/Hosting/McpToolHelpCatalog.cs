@@ -86,7 +86,9 @@ public static class McpToolHelpCatalog
             },
             ["get_mcp_server_info"] = new()
             {
-                Workflow = "After publishing and reconnecting your MCP client, use this to confirm the process path, server assembly identity, profile, startup groups, dynamic groups, and current tool count. Also shows RoslynMcp.jsonc paths read (exe then cwd), merged keys, unknown-key warnings, parse failures, and whether the solution came from the file or load_workspace. Shows the first recorded cause of stale workspace warnings. Does not start a lazy load.",
+                Workflow = "After publishing and reconnecting your MCP client, use this to confirm the process path, server assembly identity, profile, startup groups, dynamic groups, and current tool count. Also shows RoslynMcp.jsonc paths read (exe then cwd), merged keys, unknown-key warnings, parse failures, and whether the solution came from the file or load_workspace. Shows the first recorded cause of stale workspace warnings. "
+                    + "Inspect search index prewarm, queued disk changes and TIA baseline capture without starting a load, sync or analysis. "
+                    + "A successful capture describes the worker outcome. Individual inputs can still be unknown.",
             },
             ["load_workspace"] = new()
             {

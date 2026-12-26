@@ -4,6 +4,7 @@
 активным маршрутом реализации; возвращение к программе требует отдельного
 решения владельца. Backlog отличается от архива завершённых работ.
 
+- [Поиск и индексы после P0](../workspace-indexes-1.8/backlog.md) — 2026-12-26, предложения P1, P2 и отложенные варианты. Для реализации нужно отдельное решение.
 - [Workspace load cache v2](workspace-load-cache/README.md) — **заморожено 2026-11-21**
   вместе с [workspace state cache](../workspace-state-cache/README.md); документы и тесты
   удалены из `main`, история — в теге `archive/research-workspace-state-cache`.

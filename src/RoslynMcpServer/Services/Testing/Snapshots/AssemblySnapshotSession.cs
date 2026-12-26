@@ -28,6 +28,8 @@ internal sealed class AssemblySnapshotSession
 {
     internal AssemblySnapshotReader Reader { get; } = new();
 
+    internal string FirstReadStatus => _firstReadStatus;
+
     /// <summary>Runs before the first read of each assembly; the read is skipped if the snapshot was retired meanwhile.</summary>
     internal Func<string, CancellationToken, Task>? BeforeFirstReadForTests { get; set; }
 
@@ -89,6 +91,7 @@ internal sealed class AssemblySnapshotSession
             _snapshot = new Snapshot(Path.GetFullPath(workspacePath), publishedAtUtc, inventory);
             work = new FirstRead(_snapshot, BeforeFirstReadForTests);
             _firstRead = work;
+            _firstReadStatus = "running";
             _firstReadTask = work.Completion.Task;
         }
 
@@ -313,7 +316,7 @@ internal sealed class AssemblySnapshotSession
                 // success nothing is pending; the worker's own token needs no cancellation either way.
                 if (ReferenceEquals(_firstRead, work))
                 {
-                    _ = RetireFirstReadUnderLock("The first read failed before it finished this assembly.");
+                    _ = RetireFirstReadUnderLock("The first read failed before it finished this assembly.", outcome);
                 }
             }
 
@@ -381,7 +384,7 @@ internal sealed class AssemblySnapshotSession
     /// the worker, so that nothing it reads afterwards is admitted. The token is not cancelled here: see
     /// <see cref="AssemblySnapshotRetirement"/>.
     /// </summary>
-    private AssemblySnapshotRetirement RetireFirstReadUnderLock(string reason)
+    private AssemblySnapshotRetirement RetireFirstReadUnderLock(string reason, string outcome = "cancelled")
     {
         if (_firstRead is null)
         {
@@ -395,6 +398,7 @@ internal sealed class AssemblySnapshotSession
 
         _firstRead.Snapshot.Pending.Clear();
         var retired = new AssemblySnapshotRetirement(_firstRead.Cancellation);
+        _firstReadStatus = outcome;
         _firstRead = null;
         return retired;
     }
@@ -451,6 +455,7 @@ internal sealed class AssemblySnapshotSession
     private readonly SemaphoreSlim _currentGate = new(1, 1);
     private Snapshot? _snapshot;
     private FirstRead? _firstRead;
+    private volatile string _firstReadStatus = "not started";
     private Task _firstReadTask = Task.CompletedTask;
     private int _requestsAtGate;
 }
