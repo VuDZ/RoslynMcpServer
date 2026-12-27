@@ -102,6 +102,40 @@ public sealed class SolutionManagerPassedLoadArgsTests : IDisposable
             StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Zero_opened_projects_make_semantic_search_unavailable_but_leave_disk_search_usable()
+    {
+        var path = Path.Combine(_root, "Empty.slnx");
+        File.WriteAllText(path, """<Solution><Project Path="Missing.csproj" /></Solution>""");
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddRoslynMcpServerTools(new McpToolProfileOptions { Profile = "full" });
+        using var host = builder.Build();
+        var manager = host.Services.GetRequiredService<SolutionManager>();
+        manager.SearchPrewarmEnabled = false;
+        try
+        {
+            var solution = await manager.LoadAsync(path);
+            Assert.Empty(solution.ProjectIds);
+            var info = await host.Services.GetRequiredService<ServerLifecycleTools>().GetMcpServerInfo();
+            Assert.Contains("Workspace loaded:** no (0 projects, semantic workspace unavailable)", info);
+            Assert.Contains("Graph at load:** unavailable", info);
+
+            var navigation = host.Services.GetRequiredService<NavigationTools>();
+            var result = await navigation.FindSymbolDefinition("Class1");
+            Assert.Contains("Semantic workspace unavailable (0 projects loaded)", result);
+            Assert.Contains("retry `load_workspace`", result);
+            Assert.DoesNotContain("Retry with a distinctive part", result);
+            Assert.Contains("Semantic workspace unavailable", await navigation.FindImplementations("Class1"));
+
+            var files = host.Services.GetRequiredService<UtilityTools>();
+            Assert.Contains("Found 1 match(es)", await files.SearchCode("Class1", filePath: "Class1.cs"));
+        }
+        finally
+        {
+            await manager.ClearWorkspaceAsync();
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -126,6 +160,7 @@ public sealed class SolutionManagerPassedLoadArgsTests : IDisposable
             Assert.Contains("Roslyn SQLite cache:** unknown", running);
             Assert.Contains($"Source documents:** {solution.Projects.Single().DocumentIds.Count} project entries", running);
             Assert.Contains("TIA baseline:** source capture=running, assembly read=running", running);
+            Assert.Contains("Graph at load:** complete", running);
             Assert.Contains("Project graph:** no stale signals", running);
 
             release.TrySetResult();

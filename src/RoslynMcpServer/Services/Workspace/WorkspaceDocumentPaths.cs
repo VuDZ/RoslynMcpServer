@@ -6,13 +6,20 @@ namespace RoslynMcpServer.Services.Workspace;
 /// <summary>Document IDs in project and document order, scoped to one immutable solution snapshot.</summary>
 internal static class WorkspaceDocumentPaths
 {
-    internal static ILookup<string, DocumentId> Sources(Solution solution, StringComparison comparison) =>
-        Get(solution, comparison, sources: true);
+    internal static ILookup<string, DocumentId> Sources(
+        Solution solution,
+        StringComparison comparison,
+        CancellationToken cancellationToken = default) =>
+        Get(solution, comparison, sources: true, cancellationToken);
 
     internal static ILookup<string, DocumentId> AdditionalAndConfig(Solution solution, StringComparison comparison) =>
-        Get(solution, comparison, sources: false);
+        Get(solution, comparison, sources: false, CancellationToken.None);
 
-    private static ILookup<string, DocumentId> Get(Solution solution, StringComparison comparison, bool sources)
+    private static ILookup<string, DocumentId> Get(
+        Solution solution,
+        StringComparison comparison,
+        bool sources,
+        CancellationToken cancellationToken)
     {
         var indexes = _snapshots.GetOrCreateValue(solution);
         var comparer = StringComparer.FromComparison(comparison);
@@ -26,7 +33,11 @@ internal static class WorkspaceDocumentPaths
                     ? solution.Projects.SelectMany(project => project.Documents)
                     : solution.Projects.SelectMany(project => project.AdditionalDocuments.Concat(project.AnalyzerConfigDocuments));
                 paths = documents
-                    .Select(document => (Path: InputPathCanon.TryCanonicalize(document.FilePath), document.Id))
+                    .Select(document =>
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        return (Path: InputPathCanon.TryCanonicalize(document.FilePath), document.Id);
+                    })
                     .Where(entry => entry.Path is not null)
                     .ToLookup(entry => entry.Path!, entry => entry.Id, comparer);
                 indexes.Add((sources, comparer), paths);

@@ -16,6 +16,7 @@ internal static class ImplementationListingFormatter
         bool transitive,
         int maxResults,
         bool preview,
+        string? warning,
         CancellationToken cancellationToken)
     {
         var sections = results
@@ -71,7 +72,7 @@ internal static class ImplementationListingFormatter
             sb.AppendLine();
         }
 
-        NavigationListingHelper.AppendCappedLines(sb, lines, maxResults, single ? "type(s)" : "line(s)");
+        NavigationListingHelper.AppendCappedLines(sb, lines, maxResults, single ? "type(s)" : "line(s)", warning);
         return sb.ToString().TrimEnd();
     }
 
@@ -102,7 +103,9 @@ internal static class ImplementationListingFormatter
         sb.AppendLine($"**Base symbol:** `{type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}` ({GetTypeKindLabel(type)})");
         sb.AppendLine($"`{type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}` | Projects: {projects}");
         sb.AppendLine();
-        sb.AppendLine(count == 0 ? $"No {mode} were found in the solution." : $"Found **{count}** type(s):");
+        sb.AppendLine(count == 0
+            ? $"No {mode} were found in the loaded snapshot. Check `get_diagnostics_for_file` for possible binding errors."
+            : $"Found **{count}** type(s):");
         sb.AppendLine();
     }
 

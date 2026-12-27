@@ -28,7 +28,8 @@ internal sealed class CodeSearchSession(
     internal bool ShouldVisitDirectory(string parent, string path)
     {
         var name = Path.GetFileName(path);
-        if (excludedDirectories.Contains(name) || (_gitScope is not null && !_gitScope.Directories.Contains(path)))
+        // A nested explicit root has its own worker and root-relative exclusions.
+        if (_roots.Contains(path) || excludedDirectories.Contains(name) || (_gitScope is not null && !_gitScope.Directories.Contains(path)))
         {
             return false;
         }
@@ -82,6 +83,55 @@ internal sealed class CodeSearchSession(
         return error;
     }
 
+    internal void IncludeExactFiles(SearchScope scope, CancellationToken cancellationToken)
+    {
+        if (scope.FilePath is { } file)
+        {
+            if (Includes(file) && !ClassifySource(file, []).Excluded)
+            {
+                LinkedFiles = [file];
+            }
+
+            return;
+        }
+
+        if (scope.Solution is not { } solution)
+        {
+            return;
+        }
+
+        var boundaries = WorkspaceWatchRoots.Compute(
+            scope.Project is null ? solution.FilePath : null,
+            scope.Project is null ? solution.Projects.Select(project => project.FilePath) : [scope.Project.FilePath]);
+        var roots = boundaries.ToHashSet(InputPathCanon.Comparer);
+        var files = new List<string>();
+        foreach (var group in WorkspaceDocumentPaths.Sources(solution, InputPathCanon.Comparison, cancellationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Expired)
+            {
+                break;
+            }
+
+            if (!Includes(group.Key) || (scope.Project is not null && !group.Any(id => id.ProjectId == scope.Project.Id)))
+            {
+                continue;
+            }
+
+            var (external, excluded) = ClassifySource(group.Key, roots);
+            if (!excluded)
+            {
+                files.Add(group.Key);
+            }
+            else if (external)
+            {
+                ExcludedLinkedFiles++;
+            }
+        }
+
+        LinkedFiles = files;
+    }
+
     internal void IncludeLinkedSources(Solution solution, CancellationToken cancellationToken)
     {
         // A Compile item can be outside every project directory. Adding its parent directory
@@ -104,7 +154,8 @@ internal sealed class CodeSearchSession(
                     continue;
                 }
 
-                if (InputPathCanon.TryCanonicalize(path) is { } file && IsExternalSource(file, out var excluded))
+                if (InputPathCanon.TryCanonicalize(path) is { } file
+                    && ClassifySource(file, _roots) is (true, var excluded))
                 {
                     (excluded ? excludedLinks : files).Add(file);
                 }
@@ -115,21 +166,29 @@ internal sealed class CodeSearchSession(
         LinkedFiles = files.ToArray();
     }
 
-    private bool IsExternalSource(string file, out bool excluded)
+    private (bool External, bool Excluded) ClassifySource(string file, HashSet<string> roots)
     {
-        excluded = false;
-        for (var parent = Path.GetDirectoryName(file); parent is not null; parent = Path.GetDirectoryName(parent))
+        var excluded = false;
+        for (var directory = Path.GetDirectoryName(file); directory is not null; directory = Path.GetDirectoryName(directory))
         {
-            var name = Path.GetFileName(parent);
-            if (_roots.Contains(parent) || excludedDirectories.Contains(name))
+            if (roots.Contains(directory))
             {
-                return false;
+                return (false, excluded);
             }
 
-            excluded |= ExtraExclusions?.Contains(name) == true;
+            var name = Path.GetFileName(directory);
+            if (excludedDirectories.Contains(name))
+            {
+                // Built-in exclusions never contribute to the caller's excluded-link count.
+                return (false, true);
+            }
+
+            excluded |= ExtraExclusions?.Contains(name) == true
+                || (ExtraExclusions?.Contains("./" + name) == true
+                    && Path.GetDirectoryName(directory) is { } parent && roots.Contains(parent));
         }
 
-        return true;
+        return (true, excluded);
     }
 
     private readonly HashSet<string> _roots = roots.ToHashSet(InputPathCanon.Comparer);

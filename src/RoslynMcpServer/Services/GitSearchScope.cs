@@ -42,6 +42,18 @@ internal sealed class GitSearchScope
 
         foreach (var (root, inputs) in groups)
         {
+            // A parent index may still track files ignored by a nested worktree. Only the nested
+            // inputs own their paths. Unrequested siblings can still belong to the parent listing.
+            var prefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
+            foreach (var (nested, nestedInputs) in groups)
+            {
+                if (nested.Length > prefix.Length && nested.StartsWith(prefix, InputPathCanon.Comparison))
+                {
+                    var relative = nested[prefix.Length..].Replace(Path.DirectorySeparatorChar, '/') + "/";
+                    inputs.NestedWorktrees.Add((relative, nestedInputs));
+                }
+            }
+
             foreach (var batch in BatchPaths(inputs.Pathspecs))
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -143,8 +155,6 @@ internal sealed class GitSearchScope
                 continue;
             }
 
-            // A parent index may track a file that a nested worktree ignores. Only the
-            // worktree assigned the root or link can admit it, even for a wider listing.
             if (!inputs.Contains(relative))
             {
                 continue;
@@ -165,6 +175,7 @@ internal sealed class GitSearchScope
     private sealed class WorktreeInputs
     {
         internal HashSet<string> Pathspecs { get; } = new(InputPathCanon.Comparer);
+        internal List<(string Prefix, WorktreeInputs Inputs)> NestedWorktrees { get; } = [];
 
         internal void Add(string relative, bool isLink)
         {
@@ -180,6 +191,19 @@ internal sealed class GitSearchScope
         }
 
         internal bool Contains(string file)
+        {
+            foreach (var (prefix, inputs) in NestedWorktrees)
+            {
+                if (file.StartsWith(prefix, InputPathCanon.Comparison) && inputs.Requests(file[prefix.Length..]))
+                {
+                    return false;
+                }
+            }
+
+            return Requests(file);
+        }
+
+        private bool Requests(string file)
         {
             if (_links.Contains(file))
             {

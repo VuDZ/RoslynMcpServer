@@ -4,6 +4,12 @@ Agent-visible changes to RoslynMcpServer. See the [server project](src/RoslynMcp
 
 ### Unreleased
 
+#### 1.8.1
+
+- Managed `search_code` can select source documents in a loaded solution or project, multiple disk roots or a single file. Shared paths contribute once.
+- `list_directory_tree` accepts a file name or mask and returns a page of matching paths with known project owners. Omitting `filePattern` retains tree output.
+- Navigation results flag incomplete loads and stale snapshots, including empty results and stored continuations. Server info separates load completeness from later changes. Local load events distinguish the request outcome from the resident snapshot and its graph.
+
 #### 1.8.0
 
 - Clients receive startup guidance and tool-specific recovery instructions without installing repository rules. The OpenCode installer and the agent rules template have been removed. Keep existing project settings and use the [manual setup](docs/setup.md#opencode) for new installations.

@@ -25,6 +25,8 @@ Both profiles include `find_symbol_definition` for declarations and `find_usages
 
 The `navigation` group adds `find_symbol_references` for a known source position, `find_implementations` for interface implementations and derived types, and `get_call_graph` for callers and callees. In `lite`, use `enable_tool_group` with `group=navigation` if needed.
 
+A warning about an incomplete graph or a stale snapshot applies to the whole result, including empty listings and stored pages. Check `load_workspace` diagnostics for missing projects or references. Even with all projects loaded, unresolved code can be absent from semantic results. Use `get_diagnostics_for_file` to investigate binding. A text hit alone cannot establish a semantic relationship.
+
 If a semantic query reports no workspace, call `load_workspace` and retry. The server checks `ROSLYN_MCP_WORKSPACE` and the current directory first. A single solution directly in those roots gets ready-to-use arguments. Otherwise, choose the intended solution from the candidates or supply its absolute path. Discovery alone never opens a solution.
 
 ### Workspace / Roslyn
@@ -589,11 +591,19 @@ Checkout discovery and status share a 180s deadline, with up to 3s for cleanup. 
 ### Filesystem Utility & Search
 
 <details>
-<summary><code>list_directory_tree</code> — Builds a directory tree visualization (ignores bin, obj, .git, .vs).</summary>
+<summary><code>list_directory_tree</code> — Directory tree or file search with project membership.</summary>
 
-**Parameters:**
-- `directoryPath: string`
-- `maxDepth: int = 2` — depth 0 shows only the root. Use 1 for immediate files and directories.
+With no `filePattern`, pass `directoryPath` for the tree. `maxDepth` defaults to 2. Depth 0 shows only the root and depth 1 shows immediate entries. The tree skips `bin`, `obj`, `.git` and `.vs`. In lite, enable the `files` group first.
+
+Pass `filePattern` to match file names at every depth without reading file contents. Examples include `Widget.cs`, `*.cs`, `**/*Controller.cs` and `**/appsettings*.json`. Use `*` for any number of characters and `?` for one. The `**/` prefix is optional. Other directory patterns are unsupported. Matching ignores case on Windows and uses exact case elsewhere. `maxDepth` applies only to trees.
+
+Choose exactly one scope from `search_code` below. A disk scope includes ordinary files even outside a workspace. A source scope lists only physical source documents from the published snapshot. Known paths show their project owners, including all linked contexts. `excludeDirectories` follows the managed search rules. The scan timeout `maxScanSeconds` defaults to 20 seconds, with 0 disabling it.
+
+The result gives the total match count and a sorted page of unique normalized paths. `maxResults` controls the page size (1–500, default 50 unless configured). Repeat the same query with `after` set to the last full path shown in the continuation notice. Each page rescans the scope. Restart after changes or an incomplete scan.
+
+```json
+{"directoryPaths":["src","tests"],"filePattern":"**/*Controller.cs","excludeDirectories":"Generated","maxResults":25}
+```
 </details>
 
 <details>
@@ -601,7 +611,11 @@ Checkout discovery and status share a 180s deadline, with up to 3s for cleanup. 
 
 **Parameters:**
 - `pattern: string`
-- `directoryPath: string? = null`
+- `directoryPath: string? = null` selects one disk directory relative to the process working directory.
+- `directoryPaths: string[]? = null` selects one or more disk directories. Each root has its own exclusions for direct children.
+- `filePath: string? = null` selects a single file. The extension filter still applies.
+- `solutionOnly: bool = false` selects the exact source documents of the loaded solution, including linked sources.
+- `project: string? = null` selects one project's source documents by unique name or project file path.
 - `includeExtensions: string? = ".cs"` — accepts `cs`, `.cs`, `*.cs`, comma or semicolon lists, and `*` alone for all files. File names and arbitrary masks are rejected.
 - `useRegex: bool = false` — .NET regex for the managed walk; ripgrep (Rust) syntax when `useRipgrep` is true.
 - `caseSensitive: bool = false` — default case-insensitive; for leftover branding checks set `true`.
@@ -613,7 +627,13 @@ Checkout discovery and status share a 180s deadline, with up to 3s for cleanup. 
 - `excludeDirectories: string? = null` accepts comma-separated names for managed search. `"Properties"` matches at any depth. `"./Properties"` skips only a direct child of each search root, preserving `Feature/Properties`. You can mix forms, for example `"./Properties,vendor"`. Empty entries, `.`, `..`, other paths and wildcards are invalid.
 - `respectGitIgnore: bool = false` asks Git to filter the managed search. Both options are incompatible with `useRipgrep: true`. Ripgrep uses its own ignore and hidden-file rules.
 
-Without `directoryPath`, search covers the solution directory, external project directories and linked sources beyond those roots. An explicit directory restricts the scan to that tree. With no workspace or explicit directory, the process working directory is the root.
+Choose at most one scope. The four new selectors (`directoryPaths`, `filePath`, `solutionOnly` and `project`) require the managed engine. Relative paths in those selectors use the loaded workspace directory or the process working directory when unloaded. File searches never load a workspace. A source scope requires a published snapshot. It uses Roslyn for membership and reads current disk text. A linked file or a file under overlapping roots is searched once per normalized path. Paths follow platform case rules. Multiple selectors, ambiguous project names and unavailable roots produce errors.
+
+```json
+{"pattern":"TODO","project":"src/Web/Web.csproj","countOnly":true}
+```
+
+Without a scope, search covers the solution directory, external project directories and linked sources beyond those roots. An explicit directory restricts the scan to that tree. With no workspace or explicit directory, the process working directory is the root.
 
 The managed walk always enters the root. It skips `bin`, `obj`, `.git` and `.vs` at any depth. Directory names are compared in full, ignoring case. With `excludeDirectories`, the report counts directories the filter skipped during traversal, excluding built-in and Git exclusions. The walk never enters those directories to count files. A capped or timed-out scan counts only directories encountered so far.
 
@@ -747,6 +767,7 @@ Use `get_mcp_server_info` to check progress without loading a workspace, applyin
 - Search index prewarm status and elapsed time when available. The configured switch and the actual run can differ. The analyzer shadow-copy load path skips prewarm. Roslyn does not report whether SQLite is active, so its status is `unknown`.
 - Source document entries across projects. A linked file counts once per project entry. Pending path counts and the full refresh flag describe work awaiting disk synchronization.
 - The initial source capture and assembly read for test impact analysis (TIA). Worker success does not guarantee complete inputs. The full scan flag belongs to TIA and is separate from pending disk synchronization.
+- `Graph at load` reports whether projects opened without blocking diagnostics. It does not check every compilation.
 - Project graph warnings. If the graph may be stale, call `load_workspace` to reevaluate it. No recorded signal is a statement about observed events only.
 
 </details>

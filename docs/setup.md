@@ -154,7 +154,7 @@ Example: `ROSLYN_MCP_TOOL_GROUPS=decompile,nuget`
 
 MCP `tools/list` stays JSON + JSON Schema. Markdown is for JIT help and diagnostics.
 
-**Client compatibility:** do not assume the host refreshes tools after `tools/list_changed`. If a newly enabled tool is missing from the client's catalog, restart with `ROSLYN_MCP_TOOL_GROUPS=<group>` (and `ROSLYN_MCP_TOOL_PROFILE=lite`). A `2025-11-25` initialize session receives `tools/list_changed` when the set grows. A `2026-07-28` session receives it only after `subscriptions/listen` with `toolsListChanged`; the server accepts that revision through the MCP C# SDK. The minified UTF-8 `tools/list` measures **48,057 bytes for 55 full tools** and **22,045 bytes for 17 lite tools**.
+**Client compatibility:** do not assume the host refreshes tools after `tools/list_changed`. If a newly enabled tool is missing from the client's catalog, restart with `ROSLYN_MCP_TOOL_GROUPS=<group>` (and `ROSLYN_MCP_TOOL_PROFILE=lite`). A `2025-11-25` initialize session receives `tools/list_changed` when the set grows. A `2026-07-28` session receives it only after `subscriptions/listen` with `toolsListChanged`; the server accepts that revision through the MCP C# SDK. The minified UTF-8 `tools/list` measures **49,234 bytes for 55 full tools** and **22,264 bytes for 17 lite tools**.
 
 ## Agent initialization
 
@@ -224,6 +224,8 @@ Configuration and drop-in plugins survive an npx package update. Ordinary settin
 ## Local usage statistics
 
 Usage collection is enabled by default. Set `ROSLYN_MCP_USAGE=0` (or `false`) before starting the server to disable it. Local `usage/usage-YYYYMMDD-N.jsonl` files record process/client identity, workspace paths and load properties, tool names/timings, and memory/activity snapshots. They contain no tool arguments, result text, environment values, or command lines. Files rotate at 32 MiB and expire after 60 days; deleting them is safe, and an enabled collector creates new records. Nothing is uploaded.
+
+In 1.8.1 each `load` event records the outcome of that request in `request_status` (`success`, `partial` or `failed`). `snapshot_available` and `graph_complete` describe the resident workspace after the attempt. A failed switch can leave an earlier snapshot available. A partial load can publish a searchable snapshot even when `success` is false. These fields add no paths or document text. See `get_mcp_server_info` for load completeness and subsequent changes to the graph.
 
 The `startup` event records the host start and the first handshake and tool list responses. Set `ROSLYN_MCP_STARTUP_PROFILE=1` for individual startup phases and request timings. `ROSLYN_MCP_USAGE=0` disables both levels. SDK send completion alone cannot show when a client saw the tools. See [startup benchmarks](startup/README.md).
 

@@ -119,7 +119,7 @@ public sealed class NavigationTools
                 cancellationToken).ConfigureAwait(false);
             if (selection is null)
             {
-                return ToolTelemetry.TraceFailureAndReturn(toolName, error!);
+                return ToolTelemetry.TraceFailureAndReturn(toolName, _solutionManager.WithSearchCoverage(solution, error!));
             }
 
             if (trimmedName.Length == 0)
@@ -170,7 +170,9 @@ public sealed class NavigationTools
             {
                 return ToolTelemetry.TraceAndReturn(
                     toolName,
-                    $"No usages found for `{trimmedName}`.{selection.ProjectNote}{Environment.NewLine}{CoverageNote([selection.Symbol], noUsages: true)}");
+                    _solutionManager.WithSearchCoverage(
+                        solution,
+                        $"No usages found for `{trimmedName}`.{selection.ProjectNote}{Environment.NewLine}{CoverageNote([selection.Symbol], noUsages: true)}"));
             }
 
             if (requestedSymbol is null)
@@ -211,7 +213,12 @@ public sealed class NavigationTools
             }
 
             sb.AppendLine();
-            NavigationListingHelper.AppendCappedLines(sb, lines, resolvedMax, "location(s)");
+            NavigationListingHelper.AppendCappedLines(
+                sb,
+                lines,
+                resolvedMax,
+                "location(s)",
+                _solutionManager.GetSearchCoverageWarning(solution));
 
             return ToolTelemetry.TraceAndReturn(toolName, sb.ToString().TrimEnd());
         }
@@ -319,7 +326,7 @@ public sealed class NavigationTools
                 {
                     return ToolTelemetry.TraceFailureAndReturn(
                         nameof(FindSymbolDefinition),
-                        $"Could not resolve Roslyn document for file: `{fullPath}`.");
+                        _solutionManager.WithSearchCoverage(solution, $"Could not resolve Roslyn document for file: `{fullPath}`."));
                 }
 
                 var (selection, error) = await FileSymbolSelection.ResolveAsync(
@@ -332,7 +339,7 @@ public sealed class NavigationTools
                     cancellationToken).ConfigureAwait(false);
                 if (selection is null)
                 {
-                    return ToolTelemetry.TraceFailureAndReturn(toolName, error!);
+                    return ToolTelemetry.TraceFailureAndReturn(toolName, _solutionManager.WithSearchCoverage(solution, error!));
                 }
 
                 projectNote = selection.ProjectNote;
@@ -386,7 +393,7 @@ public sealed class NavigationTools
 
                     return ToolTelemetry.TraceFailureAndReturn(
                         nameof(FindSymbolDefinition),
-                        _solutionManager.WithDiskSyncNotes(resolveError));
+                        _solutionManager.WithSearchCoverage(solution, resolveError));
                 }
 
                 symbols = declarations.Where(s => requestedKind is null || s.Kind == requestedKind).ToList();
@@ -412,7 +419,8 @@ public sealed class NavigationTools
                         : string.Empty;
                     return ToolTelemetry.TraceAndReturn(
                         nameof(FindSymbolDefinition),
-                        _solutionManager.WithDiskSyncNotes(
+                        _solutionManager.WithSearchCoverage(
+                            solution,
                             $"Symbol `{trimmedName}` was not found in the current solution (no matching {kind} declarations)."
                             + Environment.NewLine + retryHint + SymbolDeclarationResolver.NameSearchGuidance + suggestions));
                 }
@@ -450,11 +458,14 @@ public sealed class NavigationTools
                 sb.AppendLine("Use `symbolKind` to narrow the results to type, method, property, field or event.");
             }
             sb.AppendLine();
-            NavigationListingHelper.AppendCappedLines(sb, locationLines, resolvedMax, "location(s)");
+            NavigationListingHelper.AppendCappedLines(
+                sb,
+                locationLines,
+                resolvedMax,
+                "location(s)",
+                _solutionManager.GetSearchCoverageWarning(solution));
 
-            return ToolTelemetry.TraceAndReturn(
-                toolName,
-                _solutionManager.WithDiskSyncNotes(sb.ToString().TrimEnd()));
+            return ToolTelemetry.TraceAndReturn(toolName, sb.ToString().TrimEnd());
         }
         catch (Exception ex)
         {
@@ -585,7 +596,7 @@ public sealed class NavigationTools
             {
                 return ToolTelemetry.TraceFailureAndReturn(
                     toolName,
-                    _solutionManager.WithDiskSyncNotes(resolveError));
+                    _solutionManager.WithSearchCoverage(solution, resolveError));
             }
 
             var typeSymbols = declarations
@@ -599,7 +610,8 @@ public sealed class NavigationTools
             {
                 return ToolTelemetry.TraceAndReturn(
                     toolName,
-                    _solutionManager.WithDiskSyncNotes(
+                    _solutionManager.WithSearchCoverage(
+                        solution,
                         $"No type declaration named `{trimmedName}` was found in the current solution."
                         + Environment.NewLine + SymbolDeclarationResolver.NameSearchGuidance));
             }
@@ -655,6 +667,7 @@ public sealed class NavigationTools
                 transitive,
                 resolvedMax,
                 resolvedPreview,
+                _solutionManager.GetSearchCoverageWarning(searchSolution),
                 cancellationToken).ConfigureAwait(false);
             return ToolTelemetry.TraceAndReturn(toolName, listing);
         }
@@ -781,14 +794,15 @@ public sealed class NavigationTools
 
         if (resolveError is not null)
         {
-            return ToolTelemetry.TraceFailureAndReturn(toolName, _solutionManager.WithDiskSyncNotes(resolveError));
+            return ToolTelemetry.TraceFailureAndReturn(toolName, _solutionManager.WithSearchCoverage(solution, resolveError));
         }
 
         if (symbols.Count == 0)
         {
             return ToolTelemetry.TraceAndReturn(
                 toolName,
-                _solutionManager.WithDiskSyncNotes(
+                _solutionManager.WithSearchCoverage(
+                    solution,
                     $"No declarations named `{trimmedName}` were found in the current solution."
                     + Environment.NewLine + SymbolDeclarationResolver.NameSearchGuidance
                     + Environment.NewLine + ReferenceCoverageNote));
@@ -870,7 +884,7 @@ public sealed class NavigationTools
         if (totalLocations == 0)
         {
             sb.AppendLine("No in-source references were returned.");
-            return ToolTelemetry.TraceAndReturn(toolName, _solutionManager.WithDiskSyncNotes(sb.ToString().TrimEnd()));
+            return ToolTelemetry.TraceAndReturn(toolName, _solutionManager.WithSearchCoverage(solution, sb.ToString().TrimEnd()));
         }
 
         var textByDocument = preview ? new Dictionary<DocumentId, SourceText>() : null;
@@ -886,9 +900,14 @@ public sealed class NavigationTools
             }
         }
 
-        NavigationListingHelper.AppendCappedLines(sb, lines, maxResults, "location(s)");
+        NavigationListingHelper.AppendCappedLines(
+            sb,
+            lines,
+            maxResults,
+            "location(s)",
+            _solutionManager.GetSearchCoverageWarning(solution));
 
-        return ToolTelemetry.TraceAndReturn(toolName, _solutionManager.WithDiskSyncNotes(sb.ToString().TrimEnd()));
+        return ToolTelemetry.TraceAndReturn(toolName, sb.ToString().TrimEnd());
     }
 
     private async Task<(IReadOnlyList<ISymbol> Symbols, string? Error)> ResolveDeclarationsOnSanitizedAsync(
@@ -1231,7 +1250,9 @@ public sealed class NavigationTools
                     build.Error ?? $"Failed to build call graph for `{className}.{methodName}`.");
             }
 
-            return ToolTelemetry.TraceAndReturn(toolName, CallGraphHelper.FormatMarkdown(build.Graph));
+            return ToolTelemetry.TraceAndReturn(
+                toolName,
+                _solutionManager.WithSearchCoverage(solution, CallGraphHelper.FormatMarkdown(build.Graph)));
         }
         catch (OperationCanceledException)
         {
@@ -1247,8 +1268,8 @@ public sealed class NavigationTools
     }
 
     private string FormatMissingDocument(string fullPath) =>
-        _solutionManager.HasPublishedSemanticSnapshot
-            ? $"Document not in workspace: `{fullPath}`."
+        _solutionManager.GetCurrentSolution() is { } solution
+            ? _solutionManager.WithSearchCoverage(solution, $"Document not in workspace: `{fullPath}`.")
             : _solutionManager.FormatNoPublishedSolutionMessage("Error: No active workspace.");
 
     private readonly SolutionManager _solutionManager;

@@ -10,4 +10,5 @@ internal sealed record WorkspaceIndexStatus(
     string SourceCapture,
     string AssemblyRead,
     bool FullScanRequired,
+    bool LoadGraphComplete,
     string? StaleDetails);

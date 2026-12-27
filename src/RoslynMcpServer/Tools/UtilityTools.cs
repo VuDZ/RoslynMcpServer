@@ -272,25 +272,60 @@ public sealed class UtilityTools
     }
 
     [McpServerTool(Name = "list_directory_tree", Title = "ListDirectoryTree")]
-    [Description("Lists files and directories as a tree, skipping bin, obj, .git, and .vs.")]
-    public Task<string> ListDirectoryTree(
-        [Description("Root directory to list.")] string directoryPath,
-        [Description("Depth 0 lists only the root. Use 1 for immediate files and directories.")] int maxDepth = 2,
+    [Description("Directory tree or recursive filePattern search with project membership. Choose one scope.")]
+    public async Task<string> ListDirectoryTree(
+        [Description("Disk root. Required for tree mode.")] string? directoryPath = null,
+        [Description("Tree depth. 0 lists only the root.")] int maxDepth = 2,
+        [Description("Name or mask, e.g. **/*Controller.cs. Ignores maxDepth.")] string? filePattern = null,
+        [Description("Loaded source documents only.")] bool solutionOnly = false,
+        [Description("Source documents by project name or path.")] string? project = null,
+        [Description("Disk roots.")] string[]? directoryPaths = null,
+        [Description("One disk file.")] string? filePath = null,
+        [Description("CSV. Name at any depth, ./Name at roots.")] string? excludeDirectories = null,
+        [Description("Page size, 1-500.")] int? maxResults = null,
+        [Description("Continue after this full path with the same filters.")] string? after = null,
+        [Description("Search timeout in seconds. 0 disables.")] int maxScanSeconds = 20,
         CancellationToken cancellationToken = default)
     {
-        _ = cancellationToken;
-
         try
         {
+            if (filePattern is not null)
+            {
+                var solution = _solutionManager.GetCurrentSolution();
+                var scope = SearchScope.Select(
+                    solution,
+                    _solutionManager.GetLoadedWorkspacePath(),
+                    directoryPath,
+                    solutionOnly,
+                    project,
+                    directoryPaths,
+                    filePath);
+                return await ListMatchingFilesAsync(
+                    solution,
+                    scope,
+                    filePattern,
+                    excludeDirectories,
+                    maxResults,
+                    after,
+                    maxScanSeconds,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            if (solutionOnly || project is not null || directoryPaths is not null || filePath is not null
+                || excludeDirectories is not null || maxResults is not null || after is not null || maxScanSeconds != 20)
+            {
+                return ToolTelemetry.TraceFailureAndReturn(nameof(ListDirectoryTree), "Error: File search options require `filePattern`.");
+            }
+
             if (string.IsNullOrWhiteSpace(directoryPath))
             {
-                return Task.FromResult(ToolTelemetry.TraceFailureAndReturn(nameof(ListDirectoryTree), "Error: `directoryPath` is empty."));
+                return ToolTelemetry.TraceFailureAndReturn(nameof(ListDirectoryTree), "Error: `directoryPath` is empty.");
             }
 
             var rootPath = Path.GetFullPath(directoryPath);
             if (!Directory.Exists(rootPath))
             {
-                return Task.FromResult(ToolTelemetry.TraceFailureAndReturn(nameof(ListDirectoryTree), $"Directory not found: `{rootPath}`"));
+                return ToolTelemetry.TraceFailureAndReturn(nameof(ListDirectoryTree), $"Directory not found: `{rootPath}`");
             }
 
             var depth = Math.Max(0, maxDepth);
@@ -298,12 +333,20 @@ public sealed class UtilityTools
             var sb = new StringBuilder();
             sb.AppendLine(rootInfo.Name);
             AppendDirectoryTree(sb, rootInfo, string.Empty, 0, depth);
-            return Task.FromResult(ToolTelemetry.TraceAndReturn(nameof(ListDirectoryTree), sb.ToString().TrimEnd()));
+            return ToolTelemetry.TraceAndReturn(nameof(ListDirectoryTree), sb.ToString().TrimEnd());
+        }
+        catch (OperationCanceledException)
+        {
+            return ToolTelemetry.TraceFailureAndReturn(nameof(ListDirectoryTree), "ListDirectoryTree was cancelled.");
+        }
+        catch (ArgumentException ex)
+        {
+            return ToolTelemetry.TraceFailureAndReturn(nameof(ListDirectoryTree), $"Error: {ex.Message}");
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "ListDirectoryTree failed for {DirectoryPath}", directoryPath);
-            return Task.FromResult(ToolTelemetry.TraceFailureAndReturn(nameof(ListDirectoryTree), $"Failed to list directory tree for `{directoryPath}`: {ex.Message}"));
+            _logger.LogError("ListDirectoryTree failed: {ExceptionType}", ex.GetType().Name);
+            return ToolTelemetry.TraceFailureAndReturn(nameof(ListDirectoryTree), $"Failed to list directory tree for `{directoryPath}`: {ex.Message}");
         }
     }
 
@@ -492,21 +535,25 @@ public sealed class UtilityTools
 
     [McpServerTool(Name = "search_code", Title = "SearchCode")]
     [Description(
-        "Search disk files for literal text or regex, including strings and comments. No workspace required. "
-        + "Defaults to managed, case-insensitive .cs search. For symbols use find_symbol_definition or find_usages.")]
+        "Search disk text, default case-insensitive .cs. Choose at most one scope. "
+        + "Only directoryPath and default scope support ripgrep.")]
     public async Task<string> SearchCode(
         [Description("Literal text or regex.")] string pattern,
         [Description("Root. Omit for workspace and project directories plus linked sources, or CWD without a workspace.")] string? directoryPath = null,
         [Description("Comma-separated extensions (cs, .cs, *.cs) or * alone for all files.")] string? includeExtensions = ".cs",
         [Description("Use .NET regex or Rust regex with ripgrep.")] bool useRegex = false,
         [Description("Match case.")] bool caseSensitive = false,
-        [Description("Matched lines, clamped to 1–500. Default 50 / ROSLYN_MCP_MAX_RESULTS / jsonc max-results.")] int? maxResults = null,
+        [Description("Matched lines, 1-500.")] int? maxResults = null,
         [Description("Scan timeout in seconds. 0 disables.")] int maxScanSeconds = 20,
-        [Description("Run rg only, without managed fallback.")] bool useRipgrep = false,
+        [Description("Run rg only.")] bool useRipgrep = false,
         [Description("Full rg path for useRipgrep. Defaults to jsonc ripgrep-path or PATH.")] string? ripgrepPath = null,
         [Description("Managed, case-insensitive CSV. Name at any depth, ./Name at roots only.")] string? excludeDirectories = null,
         [Description("Managed only. Run Git to skip ignored untracked files. Requires a worktree.")] bool respectGitIgnore = false,
-        [Description("Count matching lines without rows or a maxResults cap.")] bool countOnly = false,
+        [Description("Count all matching lines without rows.")] bool countOnly = false,
+        [Description("Loaded source documents only.")] bool solutionOnly = false,
+        [Description("Source documents by project name or path.")] string? project = null,
+        [Description("Disk roots.")] string[]? directoryPaths = null,
+        [Description("One disk file.")] string? filePath = null,
         CancellationToken cancellationToken = default)
     {
         CodeSearchSession? session = null;
@@ -547,8 +594,26 @@ public sealed class UtilityTools
                     "Error: Invalid `excludeDirectories`. Use comma-separated names at any depth or ./Name for direct children of each root.");
             }
 
+            var explicitScope = solutionOnly || project is not null || directoryPaths is not null || filePath is not null;
+            if (explicitScope && useRipgrep)
+            {
+                return ToolTelemetry.TraceFailureAndReturn(
+                    nameof(SearchCode),
+                    "Error: solutionOnly, project, directoryPaths and filePath require the managed walk. Omit `useRipgrep`.");
+            }
+
             var solution = string.IsNullOrWhiteSpace(directoryPath) ? _solutionManager.GetCurrentSolution() : null;
-            var candidateRoots = ResolveSearchRoots(
+            var scope = explicitScope
+                ? SearchScope.Select(
+                    solution,
+                    _solutionManager.GetLoadedWorkspacePath(),
+                    directoryPath,
+                    solutionOnly,
+                    project,
+                    directoryPaths,
+                    filePath)
+                : null;
+            var candidateRoots = scope?.Roots ?? ResolveSearchRoots(
                 directoryPath,
                 _solutionManager.GetLoadedWorkspacePath(),
                 solution?.Projects.Select(static project => project.FilePath),
@@ -585,7 +650,11 @@ public sealed class UtilityTools
             }
 
             // A loaded snapshot can still point to readable linked sources after its project directory moves.
-            if (solution is not null)
+            if (scope is not null)
+            {
+                session.IncludeExactFiles(scope, cancellationToken);
+            }
+            else if (solution is not null)
             {
                 session.IncludeLinkedSources(solution, cancellationToken);
                 if (session.Expired)
@@ -603,7 +672,7 @@ public sealed class UtilityTools
                 }
             }
 
-            if (existingRoots.Count == 0 && session.LinkedFiles.Count == 0)
+            if (candidateRoots.Count > 0 && existingRoots.Count == 0 && session.LinkedFiles.Count == 0)
             {
                 var missingDisplay = FormatRootsForDisplay(candidateRoots);
                 return ToolTelemetry.TraceFailureAndReturn(
@@ -631,8 +700,8 @@ public sealed class UtilityTools
                 }
             }
 
-            var rootsDisplay = FormatRootsForDisplay(candidateRoots);
-            if (session.LinkedFiles.Count > 0)
+            var rootsDisplay = scope?.Description ?? FormatRootsForDisplay(candidateRoots);
+            if (scope is null && session.LinkedFiles.Count > 0)
             {
                 rootsDisplay += $" and {session.LinkedFiles.Count} linked source file(s) outside those directories";
             }
@@ -655,7 +724,7 @@ public sealed class UtilityTools
                     .ConfigureAwait(false);
             }
 
-            return await SearchCodeManagedWalk(
+            var result = await SearchCodeManagedWalk(
                     pattern,
                     session,
                     rootsDisplay,
@@ -667,6 +736,7 @@ public sealed class UtilityTools
                     unusedRipgrepPathNote,
                     cancellationToken)
                 .ConfigureAwait(false);
+            return scope?.Solution is { } source ? _solutionManager.WithSearchCoverage(source, result) : result;
         }
         catch (OperationCanceledException)
         {
@@ -1913,6 +1983,68 @@ public sealed class UtilityTools
         }
 
         return selection.Symbol;
+    }
+
+    private async Task<string> ListMatchingFilesAsync(
+        Solution? solution,
+        SearchScope scope,
+        string filePattern,
+        string? excludeDirectories,
+        int? maxResults,
+        string? after,
+        int maxScanSeconds,
+        CancellationToken cancellationToken)
+    {
+        if (!TryParseExcludedDirectories(excludeDirectories, out var exclusions))
+        {
+            return ToolTelemetry.TraceFailureAndReturn(
+                nameof(ListDirectoryTree),
+                "Error: Invalid `excludeDirectories`. Use comma-separated names or ./Name for a direct child.");
+        }
+
+        var limit = NavigationListingHelper.ResolveMaxResults(maxResults, _solutionManager.FileSettings.MaxResults);
+        var listing = new FileNameListing(filePattern, after, limit);
+        var session = new CodeSearchSession(scope.Roots, ExcludedDirectories, (true, []), maxScanSeconds, SearchClock)
+        {
+            ExtraExclusions = exclusions,
+        };
+        session.IncludeExactFiles(scope, cancellationToken);
+        var scan = new ManagedCodeSearch(_logger, session, listing);
+        await scan.ScanAsync(cancellationToken).ConfigureAwait(false);
+
+        var result = new StringBuilder();
+        if (scan.HasFailures)
+        {
+            result.AppendLine("[!] Results are partial. Absence is inconclusive.");
+            if (scan.TimedOut)
+            {
+                result.AppendLine($"[!] Search timed out after {maxScanSeconds}s.");
+            }
+
+            AppendManagedFailures(result, scan);
+        }
+
+        var description = scope.Description ?? FormatRootsForDisplay(scope.Roots);
+        result.AppendLine($"Found {listing.Count} file(s) in {description}. Showing {listing.Paths.Count}.");
+        foreach (var path in listing.Paths)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var projects = solution is null ? string.Empty : FileNameListing.Owners(solution, path);
+            result.AppendLine(projects.Length == 0 ? path : $"{path} (Projects: {projects})");
+        }
+
+        if (listing.Next is { } next)
+        {
+            result.AppendLine($"[!] More files. Repeat with `after`=`{next}`.");
+        }
+
+        var body = result.ToString().TrimEnd();
+        if (scope.Solution is { } source)
+        {
+            body = _solutionManager.WithSearchCoverage(source, body);
+        }
+
+        return ToolTelemetry.TraceAndReturn(nameof(ListDirectoryTree), body, success: !scan.HasFailures);
     }
 
     private static void AppendDirectoryTree(

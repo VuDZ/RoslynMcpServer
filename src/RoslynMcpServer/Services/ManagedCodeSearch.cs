@@ -35,6 +35,12 @@ internal sealed class ManagedCodeSearch
     internal IReadOnlyList<string> FailureExamples => _failureExamples;
     internal IReadOnlyDictionary<(Type ExceptionType, int HResult), int>? FailureCounts => _failureCounts;
 
+    internal ManagedCodeSearch(ILogger logger, CodeSearchSession session, FileNameListing listing)
+        : this(logger, session, int.MaxValue, static _ => false)
+    {
+        _listing = listing;
+    }
+
     internal ManagedCodeSearch(
         ILogger logger,
         CodeSearchSession session,
@@ -281,6 +287,18 @@ internal sealed class ManagedCodeSearch
             return;
         }
 
+        if (_listing is not null)
+        {
+            if (_session.Roots.Count == 0 && !File.Exists(file))
+            {
+                RecordReadFailure(file, new IOException("Source file unavailable on disk."));
+                return;
+            }
+
+            _listing.Consider(file);
+            return;
+        }
+
         if (Interlocked.Increment(ref _filesScanned) % 1000 == 0)
         {
             LogProgress();
@@ -411,6 +429,7 @@ internal sealed class ManagedCodeSearch
 
     // Preserve Directory.EnumerateFiles' handling of hidden, system and inaccessible entries.
     private static readonly EnumerationOptions _enumerationOptions = new() { AttributesToSkip = 0, IgnoreInaccessible = false };
+    private readonly FileNameListing? _listing;
     private readonly ILogger _logger;
     private readonly int _maxResults;
     private readonly CodeSearchSession _session;

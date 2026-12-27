@@ -792,12 +792,53 @@ public sealed class SolutionManager
                 Baseline.CaptureStatus,
                 Baseline.Assemblies.FirstReadStatus,
                 Baseline.RequiresFullScan,
+                IsLoadGraphComplete(published),
                 GetProjectGraphStaleDetails());
         }
         finally
         {
             _workspaceLock.Release();
         }
+    }
+
+    internal string WithSearchCoverage(Solution solution, string body)
+    {
+        if (GetSearchCoverageWarning(solution) is not { } warning)
+        {
+            return body;
+        }
+
+        // A non-null Roslyn solution with no projects cannot support a negative answer or query suggestions.
+        return solution.ProjectIds.Count == 0 ? warning : warning + Environment.NewLine + body;
+    }
+
+    internal string? GetSearchCoverageWarning(Solution solution)
+    {
+        if (solution.ProjectIds.Count == 0)
+        {
+            return "[!] Semantic workspace unavailable (0 projects loaded). Fix the load errors and retry `load_workspace` before searching.";
+        }
+
+        var current = _solution;
+        if (!ReferenceEquals(solution, current)
+            && !(ReferenceEquals(solution, _sanitizedPublishedSolution)
+                && ReferenceEquals(current, _sanitizedPublishedSolutionSource)))
+        {
+            return "[!] The workspace changed during search. Results apply only to the earlier snapshot. "
+                + "Absence is inconclusive. Retry the query.";
+        }
+
+        // Load diagnostics describe the graph. Binding failures in a loaded project are a separate issue.
+        var warning = IsLoadGraphComplete(solution) ? null
+            : $"[!] Incomplete workspace graph ({solution.ProjectIds.Count} project(s) loaded). "
+                + "Load errors can hide projects or references. Absence is inconclusive. Check `load_workspace` diagnostics.";
+        if (GetProjectGraphStaleHint() is not { } stale)
+        {
+            return warning;
+        }
+
+        var staleWarning = $"[!] Snapshot may be stale. Absence is inconclusive. {stale}";
+        return warning is null ? staleWarning : warning + Environment.NewLine + staleWarning;
     }
 
     internal string? GetProjectGraphStaleDetails() =>
@@ -1326,10 +1367,13 @@ public sealed class SolutionManager
                 usageAttempt.ResidentKey = GetUsageWorkspaceKey();
                 usageAttempt.ResidentCaptured = true;
                 usageAttempt.Projects = _workspace?.CurrentSolution.ProjectIds.Count ?? 0;
-                usageAttempt.Published = _solution is not null && !HasBlockingLoadFailure(_solution);
+                usageAttempt.Published = _solution is { ProjectIds.Count: > 0 };
+                usageAttempt.GraphComplete = _workspace is null ? null : IsLoadGraphComplete(_workspace.CurrentSolution);
                 usageAttempt.Watchers = _diskWatcherStatus.Started;
                 usageAttempt.WatcherFailures = _diskWatcherStatus.Failures.Count;
-                _usage!.RecordLoad(usageAttempt, !usageAttempt.Faulted && usageAttempt.Published);
+                _usage!.RecordLoad(
+                    usageAttempt,
+                    !usageAttempt.Faulted && usageAttempt.Published && usageAttempt.GraphComplete == true);
             }
 
             _workspaceLoadInProgress = false;
@@ -2866,6 +2910,9 @@ public sealed class SolutionManager
     }
 
     private const int MissingSourceFilesLogged = 10;
+
+    private bool IsLoadGraphComplete(Solution solution) =>
+        _diskWatcherSession?.InputMap?.LoadGraphComplete ?? !HasBlockingLoadFailure(solution);
 
     private bool HasBlockingLoadFailure(Solution solution)
     {

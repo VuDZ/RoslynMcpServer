@@ -214,6 +214,8 @@ public sealed class UsageStatisticsService : IHostedService, IDisposable
         lock (_gate)
         {
             _workspaceKey = null;
+            _snapshotAvailable = false;
+            _graphComplete = null;
         }
     }
 
@@ -266,6 +268,8 @@ public sealed class UsageStatisticsService : IHostedService, IDisposable
             if (attempt.ResidentCaptured)
             {
                 _workspaceKey = attempt.ResidentKey;
+                _snapshotAvailable = attempt.Published;
+                _graphComplete = attempt.GraphComplete;
             }
 
             if (success)
@@ -286,6 +290,11 @@ public sealed class UsageStatisticsService : IHostedService, IDisposable
                 ["requested_key"] = attempt.RequestedKey,
                 ["workspace_key"] = _workspaceKey,
                 ["success"] = success,
+                // A failed request can leave the prior workspace intact, including failures before lock entry.
+                ["request_status"] = success ? "success"
+                    : attempt.ResidentCaptured && !attempt.Faulted && attempt.Published ? "partial" : "failed",
+                ["snapshot_available"] = _snapshotAvailable,
+                ["graph_complete"] = _graphComplete,
                 ["cache_hit"] = attempt.CacheHit,
                 ["source"] = attempt.Source,
                 ["graph_stale"] = attempt.GraphStale,
@@ -310,6 +319,8 @@ public sealed class UsageStatisticsService : IHostedService, IDisposable
             if (residentKey is null)
             {
                 _lastLoad = null;
+                _snapshotAvailable = false;
+                _graphComplete = null;
             }
 
             Emit("reset", new()
@@ -502,6 +513,8 @@ public sealed class UsageStatisticsService : IHostedService, IDisposable
     private Task _samplerTask = Task.CompletedTask;
     private (string? Name, string? Version, string? Protocol)? _client;
     private string? _workspaceKey;
+    private bool _snapshotAvailable;
+    private bool? _graphComplete;
     private long _sequence;
     private long _callSequence;
     private int _activeCalls;

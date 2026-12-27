@@ -14,6 +14,7 @@ internal sealed class UsageLoadAttempt
     internal bool CacheHit { get; set; }
     internal bool GraphStale { get; set; }
     internal bool Published { get; set; }
+    internal bool? GraphComplete { get; set; }
     internal int Projects { get; set; }
     internal int? Watchers { get; set; }
     internal int? WatcherFailures { get; set; }

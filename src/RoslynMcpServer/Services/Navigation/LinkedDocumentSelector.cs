@@ -20,15 +20,32 @@ internal static class LinkedDocumentSelector
             return (documents, null);
         }
 
+        var (match, error) = SelectProject(document.Project.Solution, project, workspacePath);
+        if (match is null)
+        {
+            return ([], $"Error: {error}");
+        }
+
+        var selected = documents.FirstOrDefault(file => file.Project.Id == match.Id);
+        if (selected is null)
+        {
+            var choices = NavigationListingHelper.FormatProjects(documents.Select(file => file.Project));
+            return ([], $"Error: Project `{project}` does not contain `{document.FilePath ?? document.Name}`. Choose from: {choices}.");
+        }
+
+        return ([selected], null);
+    }
+
+    internal static (Project? Project, string? Error) SelectProject(Solution solution, string project, string? workspacePath)
+    {
         project = project.Trim();
         if (project.Length == 0)
         {
-            return ([], "Error: `project` is empty. Supply a project name or project file path.");
+            return (null, "`project` is empty. Supply a project name or project file path.");
         }
 
         // Resolve against the whole workspace first. A namesake that does not contain this file
         // still makes a name ambiguous. See docs/field-feedback-2026-12/linked-contexts-176/diagnostics.md.
-        var solution = document.Project.Solution;
         var directory = Path.GetDirectoryName(solution.FilePath ?? workspacePath);
         var path = InputPathCanon.TryCanonicalize(Path.Combine(directory ?? string.Empty, project));
         var matches = solution.Projects
@@ -38,23 +55,16 @@ internal static class LinkedDocumentSelector
 
         if (matches.Length == 0)
         {
-            return ([], $"Error: Project `{project}` was not found in the loaded workspace. See `list_projects`.");
+            return (null, $"Project `{project}` was not found in the loaded workspace. See `list_projects`.");
         }
 
         if (matches.Length > 1)
         {
             var choices = matches.Select(match => $"{match.Name} ({match.FilePath ?? match.Id.ToString()})");
-            return ([], $"Error: Project `{project}` is ambiguous. Supply a unique name or project path. Matches: {string.Join(", ", choices)}.");
+            return (null, $"Project `{project}` is ambiguous. Supply a unique name or project path. Matches: {string.Join(", ", choices)}.");
         }
 
-        var selected = documents.FirstOrDefault(file => file.Project.Id == matches[0].Id);
-        if (selected is null)
-        {
-            var choices = NavigationListingHelper.FormatProjects(documents.Select(file => file.Project));
-            return ([], $"Error: Project `{project}` does not contain `{document.FilePath ?? document.Name}`. Choose from: {choices}.");
-        }
-
-        return ([selected], null);
+        return (matches[0], null);
     }
 
     private static Document[] GetContexts(Document document)

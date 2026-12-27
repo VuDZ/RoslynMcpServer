@@ -146,7 +146,7 @@ dotnet publish src/RoslynMcpServer/RoslynMcpServer.csproj -c Release -r win-x64
 | `runtime` | `run`, список тестов, сырой `dotnet` | 3 |
 | `operations` | логи, scratchpad, stop | 4 |
 
-`list_tool_groups` / `get_tool_help` / `enable_tool_group` — Markdown-справка и runtime-включение. `tools/list` остаётся JSON Schema. Если клиент не обновляет список после `tools/list_changed`, перезапустите с `ROSLYN_MCP_TOOL_GROUPS=<group>`. Компактный `tools/list` в UTF-8 занимает **48 057 байт для 55 инструментов full** и **22 045 байт для 17 инструментов lite**.
+`list_tool_groups` / `get_tool_help` / `enable_tool_group` — Markdown-справка и runtime-включение. `tools/list` остаётся JSON Schema. Если клиент не обновляет список после `tools/list_changed`, перезапустите с `ROSLYN_MCP_TOOL_GROUPS=<group>`. Компактный `tools/list` в UTF-8 занимает **49 234 байта для 55 инструментов full** и **22 264 байта для 17 инструментов lite**.
 
 ## Настройка агента
 
@@ -206,6 +206,8 @@ dotnet publish src/RoslynMcpServer/RoslynMcpServer.csproj -c Release -r win-x64
 ## Локальная статистика использования
 
 Сбор включён по умолчанию; `ROSLYN_MCP_USAGE=0` (или `false`) перед запуском отключает его. В `usage/usage-YYYYMMDD-N.jsonl` пишутся сведения о процессе и клиенте, пути workspace и параметры загрузки, имена и время инструментов, снимки памяти и активности. Аргументы/ответы инструментов, среда и командные строки не записываются. Ротация — 32 MiB, хранение — 60 дней. Файлы можно удалить; включённый сборщик создаёт новые. Автоматической передачи нет.
+
+С версии 1.8.1 в событии `load` поле `request_status` показывает результат запроса (`success`, `partial` или `failed`). Поля `snapshot_available` и `graph_complete` относятся к рабочей области после попытки загрузки. Если переключение не удалось, прежний снимок может остаться доступным. При частичной загрузке поиск может работать и при `success=false`. Новые поля не содержат путей или текста документов. Полноту загрузки и последующие изменения графа можно проверить через `get_mcp_server_info`.
 
 Событие `startup` фиксирует запуск хоста и ответы на первое согласование протокола и запрос каталога. Для отдельных фаз и времени обработки запросов задайте `ROSLYN_MCP_STARTUP_PROFILE=1`. `ROSLYN_MCP_USAGE=0` отключает оба уровня. Завершение отправки в SDK не показывает, когда клиент увидел инструменты. [Замеры запуска и проверка OpenCode](startup/README.md).
 
