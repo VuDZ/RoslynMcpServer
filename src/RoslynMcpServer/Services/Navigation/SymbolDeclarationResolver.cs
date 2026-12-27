@@ -51,8 +51,18 @@ internal static class SymbolDeclarationResolver
             return ([], "Error: `symbolName` is empty.");
         }
 
+        string? metadataName = null;
+        if (normalized.AsSpan().ContainsAny("<>`"))
+        {
+            metadataName = ParseGenericTypeName(normalized);
+            if (metadataName is null)
+            {
+                return ([], $"Error: invalid or unsupported generic type name `{symbolName.Trim()}`. " + GenericTypeGuidance);
+            }
+        }
+
         var isFqn = normalized.Contains('.', StringComparison.Ordinal);
-        var simpleName = isFqn ? GetSimpleName(normalized) : normalized;
+        var simpleName = metadataName is null ? GetSimpleName(normalized) : GetSimpleName(metadataName).Split('`')[0];
         if (simpleName.Length == 0)
         {
             return ([], $"Error: invalid symbol name `{symbolName.Trim()}`.");
@@ -73,6 +83,24 @@ internal static class SymbolDeclarationResolver
             .Where(s => s.Locations.Any(static l => l.IsInSource))
             .Distinct(SymbolEqualityComparer.Default)
             .ToList();
+
+        if (metadataName is not null)
+        {
+            var qualified = isFqn || symbolName.TrimStart().StartsWith("global::", StringComparison.Ordinal);
+            var candidates = distinct.OfType<INamedTypeSymbol>().ToArray();
+            var types = candidates.Where(type => qualified
+                ? FormatNamedTypeFqn(type, includeArity: true).Equals(metadataName, StringComparison.Ordinal)
+                : type.MetadataName.Equals(metadataName, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (types.Length == 0)
+            {
+                var error = qualified
+                    ? FormatFqnMissError(normalized, simpleName, candidates.Select(GetImplementationBaseFqn))
+                    : $"No type declaration matches `{normalized}` at this arity.";
+                return ([], error + Environment.NewLine + GenericTypeGuidance);
+            }
+
+            return (types, null);
+        }
 
         if (!isFqn)
         {
@@ -100,14 +128,13 @@ internal static class SymbolDeclarationResolver
         CancellationToken cancellationToken)
     {
         var normalized = NormalizeFqn(symbolName);
-        var parsed = normalized.Contains('<') ? SyntaxFactory.ParseName(normalized) : null;
-        var simpleName = parsed switch
+        if (normalized.AsSpan().ContainsAny("<>`"))
         {
-            null => GetSimpleName(normalized),
-            QualifiedNameSyntax { ContainsDiagnostics: false } qualified => qualified.Right.Identifier.ValueText,
-            SimpleNameSyntax { ContainsDiagnostics: false } simple => simple.Identifier.ValueText,
-            _ => string.Empty,
-        };
+            return await ResolveDeclarationsAsync(solution, symbolName, SymbolFilter.Type, logger, timeProvider, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        var simpleName = GetSimpleName(normalized);
         if (simpleName.Length == 0)
         {
             return ([], $"Error: invalid symbol name `{symbolName.Trim()}`.");
@@ -121,13 +148,13 @@ internal static class SymbolDeclarationResolver
         var (symbols, error) = await ResolveDeclarationsAsync(
             solution, simpleName, SymbolFilter.Type, logger, timeProvider, cancellationToken)
             .ConfigureAwait(false);
-        if (error is not null || (parsed is null && !normalized.Contains('.')
+        if (error is not null || (!normalized.Contains('.')
             && !symbolName.TrimStart().StartsWith("global::", StringComparison.Ordinal)))
         {
             return (symbols, error);
         }
 
-        return MatchImplementationBaseFqn(parsed?.NormalizeWhitespace().ToFullString() ?? normalized, simpleName, symbols);
+        return MatchImplementationBaseFqn(normalized, simpleName, symbols);
     }
 
     public static string GetImplementationBaseFqn(INamedTypeSymbol type)
@@ -203,13 +230,69 @@ internal static class SymbolDeclarationResolver
         return lastDot < 0 ? normalizedFqn : normalizedFqn[(lastDot + 1)..];
     }
 
-    private static string FormatNamedTypeFqn(INamedTypeSymbol type)
+    private const string GenericTypeGuidance =
+        "For a generic type use IFilter<T> or IFilter`1, optionally namespace-qualified. "
+        + "Use identifiers for type parameters. Generic methods use the method name without type arguments.";
+
+    private static string? ParseGenericTypeName(string name)
+    {
+        if (name.Contains('`'))
+        {
+            foreach (var part in name.Split('.'))
+            {
+                var delimiter = part.IndexOf('`');
+                if (!SyntaxFacts.IsValidIdentifier(delimiter < 0 ? part : part[..delimiter]))
+                {
+                    return null;
+                }
+
+                if (delimiter >= 0)
+                {
+                    var arity = part.AsSpan(delimiter + 1);
+                    if (arity.IsEmpty || arity[0] == '0' || arity.ContainsAnyExceptInRange('0', '9') || !int.TryParse(arity, out _))
+                    {
+                        return null;
+                    }
+                }
+            }
+
+            return name;
+        }
+
+        var parsed = SyntaxFactory.ParseName(name);
+        if (parsed.ContainsDiagnostics || parsed.ContainsDirectives)
+        {
+            return null;
+        }
+
+        // Match declaration arity, independent of the spelling of type parameters.
+        var parts = new List<string>();
+        foreach (var node in parsed.DescendantNodesAndSelf(node => node is QualifiedNameSyntax))
+        {
+            if (node is QualifiedNameSyntax)
+            {
+                continue;
+            }
+
+            if (node is not SimpleNameSyntax part || part is GenericNameSyntax generic
+                && generic.TypeArgumentList.Arguments.Any(argument => argument is not IdentifierNameSyntax))
+            {
+                return null;
+            }
+
+            parts.Add(part.Arity == 0 ? part.Identifier.ValueText : $"{part.Identifier.ValueText}`{part.Arity}");
+        }
+
+        return string.Join(".", parts);
+    }
+
+    private static string FormatNamedTypeFqn(INamedTypeSymbol type, bool includeArity = false)
     {
         type = type.OriginalDefinition;
         var parts = new Stack<string>();
         for (var current = type; current is not null; current = current.ContainingType)
         {
-            parts.Push(current.Name);
+            parts.Push(includeArity ? current.MetadataName : current.Name);
         }
 
         var typePath = string.Join(".", parts);
@@ -219,7 +302,8 @@ internal static class SymbolDeclarationResolver
             return typePath;
         }
 
-        return NormalizeFqn(ns.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)) + "." + typePath;
+        var name = NormalizeFqn(ns.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+        return (includeArity ? name.Replace("@", string.Empty, StringComparison.Ordinal) : name) + "." + typePath;
     }
 
     private static (IReadOnlyList<ISymbol> Symbols, string? Error) MatchImplementationBaseFqn(
@@ -310,6 +394,8 @@ internal static class SymbolDeclarationResolver
         CancellationToken cancellationToken)
     {
         var declarations = new List<ISymbol>();
+        var logProjects = logger.IsEnabled(LogLevel.Debug)
+            || Environment.GetEnvironmentVariable("ROSLYN_MCP_LOG_SEARCH_PROJECTS") == "1";
         var searchId = Guid.NewGuid();
         var started = timeProvider.GetTimestamp();
         var completedProjects = 0;
@@ -352,17 +438,20 @@ internal static class SymbolDeclarationResolver
                 finally
                 {
                     exceptions.CurrentProject = null;
-                    logger.LogInformation("workspace_search_project {Json:l}", JsonSerializer.Serialize(new
+                    if (logProjects || projectOutcome != "success")
                     {
-                        searchId,
-                        projectId = project.Id.Id,
-                        project = project.FilePath,
-                        name = project.Name,
-                        documents = project.DocumentIds.Count,
-                        elapsedMs = timeProvider.GetElapsedTime(projectStarted).TotalMilliseconds,
-                        outcome = projectOutcome,
-                        matches,
-                    }));
+                        logger.LogInformation("workspace_search_project {Json:l}", JsonSerializer.Serialize(new
+                        {
+                            searchId,
+                            projectId = project.Id.Id,
+                            project = project.FilePath,
+                            name = project.Name,
+                            documents = project.DocumentIds.Count,
+                            elapsedMs = timeProvider.GetElapsedTime(projectStarted).TotalMilliseconds,
+                            outcome = projectOutcome,
+                            matches,
+                        }));
+                    }
                 }
             }
 
@@ -384,6 +473,7 @@ internal static class SymbolDeclarationResolver
                 elapsedMs = timeProvider.GetElapsedTime(started).TotalMilliseconds,
                 projects = solution.ProjectIds.Count,
                 completedProjects,
+                matches = declarations.Count,
                 serverGc = GCSettings.IsServerGC,
                 gcPauseMs = (GC.GetTotalPauseDuration() - gcPauseBefore).TotalMilliseconds,
                 gcCollections = CountGcCollections().Zip(gcCollectionsBefore, (after, before) => after - before).ToArray(),

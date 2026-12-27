@@ -1484,7 +1484,8 @@ public sealed class SolutionManager
             LastPublicationPlan,
             LastExecutionObservation,
             ShadowCopyAnalyzersEnabled,
-            GetProjectGraphStaleHint());
+            GetProjectGraphStaleHint(),
+            LastLoadWasCacheHit);
 
     private ProjectListSnapshot CaptureProjectListUnderLock() => new(
         _solution,

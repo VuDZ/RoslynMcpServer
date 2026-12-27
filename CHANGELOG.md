@@ -4,6 +4,15 @@ Agent-visible changes to RoslynMcpServer. See the [server project](src/RoslynMcp
 
 ### Unreleased
 
+#### 1.8.2
+
+- Name-based references count each source span once across an override chain before paging. Independent declarations retain separate groups.
+- Solution-wide navigation accepts generic type names in C# and CLR notation. For interfaces, `find_symbol_definition` suggests `symbolKind=type`.
+- `read_file_range` rejects binary data, bounds numbered text and returns `startColumn` to continue inside long lines.
+- `search_code`, file masks and `get_project_graph` suggest exact project names for prefixes such as `Sample`. Search results explain disk scopes, invalid timeouts and adjusted page sizes.
+- `load_workspace` marks cache hits, including brief and incomplete reports. `get_class_skeleton` can add member positions with `includePositions=true`.
+- Declaration searches log summaries by default. Set `ROSLYN_MCP_LOG_SEARCH_PROJECTS=1` for per-project timings.
+
 #### 1.8.1
 
 - Managed `search_code` can select source documents in a loaded solution or project, multiple disk roots or a single file. Shared paths contribute once.

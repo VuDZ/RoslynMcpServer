@@ -44,7 +44,7 @@ internal static class ProjectGraphReport
 
         if (matches.Length == 0)
         {
-            return (null, $"Error: Project `{filter}` was not found in the loaded workspace. See `list_projects`.");
+            return (null, "Error: " + LinkedDocumentSelector.ProjectNotFound(solution, filter));
         }
 
         if (matches.Length > 1)

@@ -293,7 +293,15 @@ public sealed class NavigationTools
                 "event" => SymbolKind.Event,
                 _ => null,
             };
-            if (symbolKind is not null && (requestedKind is null || hasFilePath))
+            if (symbolKind is not null && requestedKind is null)
+            {
+                return ToolTelemetry.TraceFailureAndReturn(
+                    toolName,
+                    $"Error: `symbolKind` value `{symbolKind}` is unsupported. Use type, method, property, field or event. "
+                    + "For interfaces use `symbolKind=type`.");
+            }
+
+            if (requestedKind is not null && hasFilePath)
             {
                 return ToolTelemetry.TraceFailureAndReturn(
                     toolName,
@@ -820,11 +828,10 @@ public sealed class NavigationTools
         var (groupResults, _) = await WorkspaceAnalyzerSanitizer.WithSanitizedRetryAsync(
                 async sol =>
                 {
-                    var results = new List<(string Label, IReadOnlyList<ISymbol> Symbols, List<ReferenceSite> Locations)>();
-                    foreach (var group in groupDeclLocations)
+                    var owners = new Dictionary<ISymbol, int>(SymbolEqualityComparer.Default);
+                    for (var index = 0; index < groupDeclLocations.Count; index++)
                     {
-                        var locations = new List<ReferenceLocation>();
-                        foreach (var declaringLocation in group.DeclaringLocations)
+                        foreach (var declaringLocation in groupDeclLocations[index].DeclaringLocations)
                         {
                             var mappedSymbol = await RemapDeclaredSymbolAtSpanAsync<ISymbol>(
                                 sol,
@@ -832,15 +839,16 @@ public sealed class NavigationTools
                                 declaringLocation.Span,
                                 trimmedName,
                                 cancellationToken).ConfigureAwait(false);
-                            var references = await SymbolFinder.FindReferencesAsync(mappedSymbol, sol, cancellationToken)
-                                .ConfigureAwait(false);
-                            locations.AddRange(GetBoundSourceReferences(references));
+                            owners.TryAdd(mappedSymbol.OriginalDefinition, index);
                         }
-
-                        results.Add((group.Label, group.Symbols, ReferenceSite.Collect(locations)));
                     }
 
-                    return results;
+                    var sites = await FindReferenceSitesAsync(sol, owners, groupDeclLocations.Count, cancellationToken)
+                        .ConfigureAwait(false);
+                    return groupDeclLocations.Select((group, index) => (
+                        group.Label,
+                        group.Symbols,
+                        Locations: sites[index])).ToList();
                 },
                 () => _solutionManager.GetSanitizedPublishedSolution(),
                 solution,
@@ -908,6 +916,73 @@ public sealed class NavigationTools
             _solutionManager.GetSearchCoverageWarning(solution));
 
         return ToolTelemetry.TraceAndReturn(toolName, sb.ToString().TrimEnd());
+    }
+
+    private static async Task<List<ReferenceSite>[]> FindReferenceSitesAsync(
+        Solution solution,
+        Dictionary<ISymbol, int> owners,
+        int groupCount,
+        CancellationToken cancellationToken)
+    {
+        var locations = Enumerable.Range(0, groupCount)
+            .Select(_ => new Dictionary<ReferenceLocation, (int Group, string? Overload)>())
+            .ToArray();
+        // Roslyn cascades every override search to related declarations. Keep references via
+        // unselected bases for an FQN, but run searches only for the requested declarations.
+        foreach (var (symbol, group) in owners.ToArray())
+        {
+            var references = await SymbolFinder.FindReferencesAsync(symbol, solution, cancellationToken).ConfigureAwait(false);
+            foreach (var reference in references)
+            {
+                var definition = reference.Definition.OriginalDefinition;
+                owners.TryAdd(definition, group);
+                var owner = owners[definition];
+                var root = OverrideRoot(definition);
+                var family = owners.GetValueOrDefault(root, owner);
+                var signature = root is IMethodSymbol ? MethodSignature(root) : null;
+                foreach (var location in GetBoundSourceReferences([reference]))
+                {
+                    // A bound call selects an overload. nameof can refer to the whole method group.
+                    var overload = location.CandidateReason == CandidateReason.MemberGroup ? null : signature;
+                    locations[family].TryAdd(location, (owner, overload));
+                }
+            }
+        }
+
+        // A linked span may bind to the base and its override, or to unrelated methods.
+        // Merge projects within the override chain only, retaining the bound declaration for the row.
+        var results = Enumerable.Range(0, groupCount).Select(_ => new List<ReferenceSite>()).ToArray();
+        foreach (var family in locations)
+        {
+            foreach (var site in ReferenceSite.Collect(family.Keys, location => family[location].Overload))
+            {
+                results[family[site.Location].Group].Add(site);
+            }
+        }
+
+        return results;
+    }
+
+    private static ISymbol OverrideRoot(ISymbol symbol)
+    {
+        while (symbol.IsOverride)
+        {
+            ISymbol? parent = symbol switch
+            {
+                IMethodSymbol method => method.OverriddenMethod,
+                IPropertySymbol property => property.OverriddenProperty,
+                IEventSymbol @event => @event.OverriddenEvent,
+                _ => null,
+            };
+            if (parent is null)
+            {
+                break;
+            }
+
+            symbol = parent.OriginalDefinition;
+        }
+
+        return symbol;
     }
 
     private async Task<(IReadOnlyList<ISymbol> Symbols, string? Error)> ResolveDeclarationsOnSanitizedAsync(
@@ -1044,10 +1119,13 @@ public sealed class NavigationTools
         // Declaration IDs encode arity, fully qualified parameter types and by-ref parameters across
         // compilations. Symbol equality would treat the same signature in two target frameworks as two overloads.
         return symbols
-            .Select(symbol => symbol.GetDocumentationCommentId() ?? symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat))
+            .Select(MethodSignature)
             .Distinct(StringComparer.Ordinal)
             .Count();
     }
+
+    private static string MethodSignature(ISymbol symbol) =>
+        symbol.GetDocumentationCommentId() ?? symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
 
     private static async Task<string> FormatReferenceSiteAsync(
         ReferenceSite site,

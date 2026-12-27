@@ -14,11 +14,21 @@ public static class McpToolHelpCatalog
         + "If results are incomplete, pass only overflowCursor to the same tool for each stored chunk. "
         + "Cursors expire after 30 minutes or earlier on eviction. Narrow the search if the remainder is too large to store.";
 
+    private const string GenericTypeHelp =
+        "For solution-wide generic type searches, use IFilter<T> or IFilter`1, optionally namespace-qualified. "
+        + "Type parameter identifiers select arity. Spell each containing type's arity for nested types. ";
+
+    private const string ProjectSuggestionHelp =
+        "An unmatched project prefix can suggest exact names such as Sample.netcore. Retry with one name or a project path. ";
+
     private const string FileScopeHelp =
         "Choose directoryPath (one disk directory), directoryPaths (array of disk roots), filePath (one file), "
         + "solutionOnly=true or project (name or project path). The last two select loaded source documents, including linked files. "
         + "Relative directoryPath uses process CWD. Other paths use the workspace directory or CWD without a workspace. "
-        + "Overlapping roots and linked documents contribute each normalized file once. ";
+        + "Overlapping roots and linked documents contribute each normalized file once. "
+        + "For markup, configuration and project files use directoryPath instead of solutionOnly or project. "
+        + "maxResults is clamped to 1-500. Set maxScanSeconds to 0 to disable the timeout or a positive number of seconds. "
+        + ProjectSuggestionHelp;
 
     private const string ProjectEditHelp =
         " Relative project paths resolve from the loaded workspace directory, or the process working directory when no workspace is loaded. "
@@ -101,7 +111,7 @@ public static class McpToolHelpCatalog
             ["load_workspace"] = new()
             {
                 Prerequisites = "workspacePath must be a .sln, .slnx, or .csproj file. For a solution filter, load the backing .sln or .slnx named in solution.path. A direct .csproj requires require-solution=false in RoslynMcp.jsonc (the default).",
-                Workflow = "Call this before C# analysis unless RoslynMcp.jsonc already set workspace-path (first semantic tool loads that path and waits; it does not cancel an in-progress load). Compares only arguments you passed: omitted configuration/platform/targetFramework/buildArgs do not clear already-loaded values. Passing a different configuration reloads with that configuration and keeps platform/TFM you did not mention. Prefer a solution file for multi-config repos. Pass targetFramework when the project uses TargetFrameworks. run_dotnet_build and run_dotnet_test inherit configuration/platform when omitted. Optional buildArgs is a session suffix for later `dotnet build` (probe and pre-test build). Missing core types in C# metadata references can hide semantic results. Inspect the affected project with get_project_graph and includeCompilationHealth=true. On a large .sln pass briefOutput=true to collapse MSBuild/NuGet warnings; diagnostic lists on failed loads are bounded even with briefOutput=false. logProjectOutputDiagnostics=true logs per-project OutputFilePath/GeneratedFilesOutputDirectory and AnalyzerReference existence/timestamp to the MCP log — use when an analyzer/generator project is not producing generated sources under a Directory.Build.props that overrides OutputPath. shadowCopyInSolutionAnalyzers=true fixes that case: rewrites a provenance-confirmed AnalyzerReference to a shadow copy of the referenced project's own resolved output (requires that project already built once). Activation is session-sticky: cached false/omitted preserves an active overlay; reset_workspace or another load key clears it. Not a RoslynMcp.jsonc key.",
+                Workflow = "Call this before C# analysis unless RoslynMcp.jsonc already set workspace-path (first semantic tool loads that path and waits; it does not cancel an in-progress load). [Cache hit] means the previous graph was reused, even with briefOutput or an incomplete load. Check diagnostics before relying on search results. Compares only arguments you passed: omitted configuration/platform/targetFramework/buildArgs do not clear already-loaded values. Passing a different configuration reloads with that configuration and keeps platform/TFM you did not mention. Prefer a solution file for multi-config repos. Pass targetFramework when the project uses TargetFrameworks. run_dotnet_build and run_dotnet_test inherit configuration/platform when omitted. Optional buildArgs is a session suffix for later `dotnet build` (probe and pre-test build). Missing core types in C# metadata references can hide semantic results. Inspect the affected project with get_project_graph and includeCompilationHealth=true. On a large .sln pass briefOutput=true to collapse MSBuild/NuGet warnings; diagnostic lists on failed loads are bounded even with briefOutput=false. logProjectOutputDiagnostics=true logs per-project OutputFilePath/GeneratedFilesOutputDirectory and AnalyzerReference existence/timestamp to the MCP log — use when an analyzer/generator project is not producing generated sources under a Directory.Build.props that overrides OutputPath. shadowCopyInSolutionAnalyzers=true fixes that case: rewrites a provenance-confirmed AnalyzerReference to a shadow copy of the referenced project's own resolved output (requires that project already built once). Activation is session-sticky: cached false/omitted preserves an active overlay; reset_workspace or another load key clears it. Not a RoslynMcp.jsonc key.",
                 Pitfalls = "Host abort mid-load is a client timeout, not an MSBuild failure. Restore/design-time warnings do not fail load; NU/MSB/NETSDK errors do. A changed .csproj/.sln does not auto-reopen MSBuild — call again or reset_workspace. Unsaved editor buffers are ignored. logProjectOutputDiagnostics output goes only to the server log (tail_tool_log / read_log_tail), not to this tool's return value. shadowCopyInSolutionAnalyzers requires complete load-session provenance; filename similarity is not evidence, and the tool does not build analyzers itself. Without ROSLYN_MCP_WORKSPACE, cwd is often the user profile so RoslynMcp.jsonc may be read from the wrong place.",
                 RelatedTools = ["reset_workspace", "run_dotnet_build", "run_dotnet_test", "get_mcp_server_info"],
             },
@@ -127,6 +137,7 @@ public static class McpToolHelpCatalog
             ["get_class_skeleton"] = new()
             {
                 Prerequisites = "Requires load_workspace and a document in that workspace.",
+                Workflow = "Set includePositions=true to add 1-based line:column comments for declarations. Use these coordinates for an overload in find_symbol_references.",
                 RelatedTools = ["get_code_skeleton", "get_decompiled_class_skeleton"],
             },
             ["get_diagnostics_for_file"] = new()
@@ -139,7 +150,8 @@ public static class McpToolHelpCatalog
             {
                 Prerequisites = "A new search requires load_workspace.",
                 Workflow = "Search source declarations by simple name (case-insensitive) or exact FQN (Namespace.Type or Namespace.Type.Member). "
-                    + "For solution-wide searches, filter by symbolKind (type, method, property, field or event). Linked declarations list their projects together. "
+                    + GenericTypeHelp
+                    + "For solution-wide searches, filter by symbolKind (type, method, property, field or event). For interfaces use type. Linked declarations list their projects together. "
                     + "A simple-name miss can suggest up to five source declarations by substring or CamelCase initials. Retry with an exact name. "
                     + "With filePath, use a unique declaration name (case-sensitive) or a position. "
                     + "Pass line and column (1-based), or line and a symbolName matching exactly one identifier on that line. Use project to choose a linked context. "
@@ -154,7 +166,8 @@ public static class McpToolHelpCatalog
                 Prerequisites = "A new search requires load_workspace.",
                 Workflow = "Name-based alias of find_symbol_references. Pass symbolName for a new search. "
                     + "A simple name (case-insensitive) or exact FQN selects source declarations only. All matching groups are listed. "
-                    + "Preview shows reference lines." + NavigationListingHelp,
+                    + GenericTypeHelp
+                    + "References count once per override chain and source span before paging. Calls bound to distinct overloads stay separate. Preview shows reference lines." + NavigationListingHelp,
                 Pitfalls = "An FQN miss never falls back to simple name. For metadata, use find_symbol_references with filePath, line and column at a bound use. "
                     + "Unbound calls may be missing. Check get_diagnostics_for_file and compare search_code. For subtypes use find_implementations.",
                 RelatedTools = ["find_symbol_definition", "find_symbol_references", "find_implementations"],
@@ -165,9 +178,11 @@ public static class McpToolHelpCatalog
                 Workflow = "Use filePath, line and column (1-based) at a bound use for metadata references or a specific overload. "
                     + "You can omit column if symbolName matches exactly one identifier on that line. Use project to choose a linked context. "
                     + "Without line, select a unique declaration in the file (case-sensitive). Without filePath, search source declarations by simple name (case-insensitive) or exact FQN. "
+                    + GenericTypeHelp
+                    + "Name searches count each span once across an override chain. Different overloads and unrelated definitions retain separate rows. "
                     + "With filePath, directOnly=true filters virtual, abstract or override calls to direct receivers. Preview shows reference lines." + NavigationListingHelp,
                 Pitfalls = "An FQN miss never falls back to simple name. Overloads on one type share a group. Separate source types with the same FQN have distinct groups. "
-                    + "Linked references share one row per source span within each group. Unbound calls or attributes can be missing even if their arguments bind. "
+                    + "Linked references to the same overload share one row per source span. Unbound calls or attributes can be missing even if their arguments bind. "
                     + "Check get_diagnostics_for_file on the caller and compare search_code.",
                 RelatedTools = ["find_usages", "find_symbol_definition"],
             },
@@ -175,6 +190,7 @@ public static class McpToolHelpCatalog
             {
                 Prerequisites = "A new search requires load_workspace.",
                 Workflow = "Pass symbolName of a source type for a new search. Find implementing types, derived interfaces and subclasses. "
+                    + GenericTypeHelp
                     + "Use transitive=false for direct relationships. Linked declarations list their projects. Short names list a section per base. "
                     + "Copy the qualified name from the section, including type parameters, to select that base. Preview shows the first source location of each related type." + NavigationListingHelp,
                 Pitfalls = "A qualified name without type parameters prefers the non-generic declaration or matches an unambiguous generic declaration. "
@@ -229,12 +245,15 @@ public static class McpToolHelpCatalog
                 Workflow = "Returns disk text with a preview budget of 32,000 UTF-16 code units and 500 lines. "
                            + "LF, CRLF, and CR delimit lines. A final line ending adds no line. "
                            + "If the line limit is exceeded first, the preview contains the first 100 lines. The header shows where to resume a truncated read.",
-                Pitfalls = "Use read_file_range for a range of lines or a local editor for part of a long line.",
+                Pitfalls = "Use read_file_range for a range of lines or part of a long line.",
                 RelatedTools = ["read_file_range", "get_method_body"],
             },
             ["read_file_range"] = new()
             {
-                Workflow = "startLine is 1-based. Returns original line numbers.",
+                Workflow = "Read numbered disk text without a workspace. Use 1-based startLine and startColumn (UTF-16 on the first line). "
+                    + "At most 500 lines and 32,000 UTF-16 units including numbering and notices. "
+                    + "For truncation, repeat with the returned startLine, startColumn and lineCount.",
+                Pitfalls = "Binary data is rejected. Use UTF-8 or Unicode text with a BOM.",
                 RelatedTools = ["get_file_content"],
             },
             ["search_code"] = new()
@@ -434,7 +453,7 @@ public static class McpToolHelpCatalog
             ["get_project_graph"] = new()
             {
                 Prerequisites = "Requires a loaded workspace, or pass workspacePath to load one.",
-                Workflow = "Omit project for the graph. Pass an exact project name or project file path for direct dependencies and dependents. Add includeDocuments or includeMetadataReferences for project inputs. Set includeCompilationHealth=true to check compiler errors, warnings, predefined types and references for that project. Continue with the next offset and the same options.",
+                Workflow = ProjectSuggestionHelp + "Omit project for the graph. Pass an exact project name or project file path for direct dependencies and dependents. Add includeDocuments or includeMetadataReferences for project inputs. Set includeCompilationHealth=true to check compiler errors, warnings, predefined types and references for that project. Continue with the next offset and the same options.",
                 RelatedTools = ["list_projects"],
             },
             ["rename_project"] = new()

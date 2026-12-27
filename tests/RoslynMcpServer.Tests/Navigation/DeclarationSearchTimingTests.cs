@@ -44,6 +44,25 @@ public sealed class DeclarationSearchTimingTests
     }
 
     [Fact]
+    public async Task Normal_logging_summarizes_all_projects_without_success_rows()
+    {
+        using var workspace = new AdhocWorkspace();
+        var solution = AddProject(workspace.CurrentSolution, "First");
+        solution = AddProject(solution, "Second");
+        var logger = new RecordingLogger(LogLevel.Information);
+
+        await SymbolDeclarationResolver.ResolveDeclarationsAsync(
+            solution, "Widget", SymbolFilter.Type, logger, TimeProvider.System);
+
+        Assert.Equal(2, logger.Messages.Count);
+        using var summary = Parse(logger.Messages[^1], "workspace_search_summary ");
+        Assert.Equal(2, summary.RootElement.GetProperty("completedProjects").GetInt32());
+        Assert.Equal(2, summary.RootElement.GetProperty("matches").GetInt32());
+        Assert.DoesNotContain("Widget", logger.Messages[^1]);
+        Assert.DoesNotContain("First", logger.Messages[^1]);
+    }
+
+    [Fact]
     public async Task Cancellation_is_rethrown_and_logged_for_the_reached_project()
     {
         using var workspace = new AdhocWorkspace();
@@ -153,13 +172,13 @@ public sealed class DeclarationSearchTimingTests
             throw new IOException($"The process cannot access the file '{path}' because it is being used by another process.");
     }
 
-    private sealed class RecordingLogger : ILogger
+    private sealed class RecordingLogger(LogLevel minimum = LogLevel.Debug) : ILogger
     {
         public List<string> Messages { get; } = [];
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
-        public bool IsEnabled(LogLevel logLevel) => true;
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= minimum;
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
             Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));

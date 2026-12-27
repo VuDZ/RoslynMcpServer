@@ -217,6 +217,11 @@ public sealed class WorkspaceTools
                     + "No semantic workspace is active. Correct the load error and retry `load_workspace`.";
             }
 
+            if (load?.CacheHit == true)
+            {
+                result = "[Cache hit] Reused the workspace graph." + Environment.NewLine + result;
+            }
+
             return ToolTelemetry.TraceAndReturn(
                 nameof(LoadWorkspace),
                 cancellationToken.IsCancellationRequested
