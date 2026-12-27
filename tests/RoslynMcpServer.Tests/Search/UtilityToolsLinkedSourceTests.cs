@@ -64,6 +64,134 @@ public sealed class UtilityToolsLinkedSourceTests : IDisposable
     }
 
     [Fact]
+    public async Task Source_scopes_use_unique_disk_documents_of_the_selected_snapshot_only()
+    {
+        var extra = Write(_root, "Extra.cs");
+        _ = Write(_root, "Unlisted.cs");
+        var first = _solution.Projects.First();
+        var changed = _solution.AddDocument(
+            DocumentId.CreateNewId(first.Id),
+            "Extra.cs",
+            SourceText.From("other"),
+            filePath: extra);
+        SetSnapshot(changed);
+
+        var all = await _tools.SearchCode("disk marker", solutionOnly: true);
+        var project = await _tools.SearchCode("disk marker", project: "second");
+        var byPath = await _tools.SearchCode("disk marker", project: "First.csproj");
+        var file = await _tools.SearchCode("disk marker", filePath: "Extra.cs");
+        var filter = await _tools.SearchCode("disk marker", solutionOnly: true, excludeDirectories: "repo-shared");
+        var projectFilter = await _tools.SearchCode("disk marker", project: "First", excludeDirectories: "repo-shared");
+        var count = await _tools.SearchCode("disk marker", solutionOnly: true, countOnly: true, maxResults: 1);
+
+        Assert.Contains("Found 3 match(es)", all);
+        Assert.Contains("Scanned files: 3.", all);
+        Assert.DoesNotContain("Unlisted.cs", all);
+        Assert.DoesNotContain("Neighbor.cs", all);
+        Assert.Contains("Found 2 match(es)", project);
+        Assert.Contains("Linked.CS:1", project);
+        Assert.DoesNotContain("Extra.cs", project);
+        Assert.Contains("Extra.cs:1", byPath);
+        Assert.Contains("Scanned files: 1.", file);
+        Assert.Contains("Extra.cs:1", file);
+        Assert.DoesNotContain("Linked.CS", filter);
+        Assert.Contains("External linked files excluded: 1.", filter);
+        Assert.Contains("External linked files excluded: 1.", projectFilter);
+        Assert.Contains("Scanned files: 3.", count);
+        Assert.DoesNotContain("Extra.cs:1", count);
+    }
+
+    [Fact]
+    public async Task Explicit_disk_roots_and_paged_masks_do_not_repeat_nested_files()
+    {
+        var nested = Directory.CreateDirectory(Path.Combine(_root, "Web")).FullName;
+        var a = Write(_root, "AController.cs");
+        var b = Write(nested, "BController.cs");
+        var config = Write(nested, "appsettings.dev.json");
+        var roots = new[] { _root, nested, Path.Combine(nested, "..", "Web") + Path.DirectorySeparatorChar };
+        var scan = await _tools.SearchCode("disk marker", directoryPaths: roots);
+        var page = await _tools.ListDirectoryTree(filePattern: "**/*Controller.cs", directoryPaths: roots, maxResults: 1);
+        var next = await _tools.ListDirectoryTree(filePattern: "**/*Controller.cs", directoryPaths: roots, after: a);
+        var settings = await _tools.ListDirectoryTree(_root, filePattern: "**/appsettings*.json");
+        var excluded = await _tools.ListDirectoryTree(_root, filePattern: "*.json", excludeDirectories: "./Web");
+        var tree = await _tools.ListDirectoryTree(_root, maxDepth: 0);
+
+        Assert.Contains("Scanned files: 3.", scan);
+        Assert.DoesNotContain("Linked.CS", scan);
+        Assert.Contains("Found 2 file(s)", page);
+        Assert.Contains($"`after`=`{a}`", page);
+        Assert.DoesNotContain(b, page);
+        Assert.Contains(b, next);
+        Assert.DoesNotContain(a, next);
+        Assert.DoesNotContain("More files", next);
+        Assert.Contains(config, settings);
+        Assert.Contains("Found 0 file(s)", excluded);
+        Assert.Equal("repo", tree);
+    }
+
+    [Fact]
+    public async Task Owner_lookup_for_disk_and_project_masks_follows_the_current_snapshot()
+    {
+        var linked = _solution.Projects.Last().Documents.Single(document => document.FilePath == _linked);
+        var local = Path.GetDirectoryName(_linked)!;
+        var disk = await _tools.ListDirectoryTree(local, filePattern: "Linked.CS");
+        var source = await _tools.ListDirectoryTree(filePattern: "*", project: "First");
+        var all = await _tools.ListDirectoryTree(filePattern: "*", solutionOnly: true);
+        SetSnapshot(_solution.RemoveDocument(linked.Id));
+        var updated = await _tools.ListDirectoryTree(local, filePattern: "Linked.CS");
+
+        Assert.Contains("Found 1 file(s)", disk);
+        Assert.Contains($"{_linked} (Projects: First, Second)", disk);
+        Assert.Contains($"{_linked} (Projects: First, Second)", source);
+        Assert.Contains("Found 3 file(s)", all);
+        Assert.DoesNotContain("Neighbor.cs", all);
+        Assert.DoesNotContain("Generated.cs", all);
+        Assert.Contains($"{_linked} (Projects: First)", updated);
+        Assert.DoesNotContain("Second", updated);
+    }
+
+    [Fact]
+    public async Task Invalid_or_unavailable_scopes_never_fall_back_to_the_default_walk()
+    {
+        var second = _solution.Projects.Last();
+        SetSnapshot(_solution.WithProjectName(second.Id, "First"));
+        var ambiguous = await _tools.SearchCode("disk marker", project: "first");
+        var unknown = await _tools.SearchCode("disk marker", project: "Missing");
+        var conflict = await _tools.SearchCode("disk marker", _root, filePath: _linked);
+        var roots = await _tools.SearchCode("disk marker", directoryPaths: [_root, _linked]);
+        var empty = await _tools.SearchCode("disk marker", directoryPaths: []);
+        var engine = await _tools.SearchCode("disk marker", useRipgrep: true, solutionOnly: true);
+        var invalid = await _tools.ListDirectoryTree(_root, filePattern: "../*.cs");
+        var mixed = await _tools.ListDirectoryTree(filePattern: "*", project: "First", solutionOnly: true);
+
+        Assert.Contains("ambiguous", ambiguous);
+        Assert.Contains("was not found", unknown);
+        Assert.Contains("exactly one", conflict);
+        Assert.Contains("Directory not found", roots);
+        Assert.Contains("at least one", empty);
+        Assert.Contains("managed walk", engine);
+        Assert.Contains("Error:", invalid);
+        Assert.Contains("exactly one", mixed);
+    }
+
+    [Fact]
+    public async Task Disk_scopes_do_not_require_a_workspace_or_bypass_cancellation_and_timeouts()
+    {
+        var tools = new UtilityTools(NullLogger<UtilityTools>.Instance, SolutionManagerTestFactory.Create());
+        var timed = new UtilityTools(NullLogger<UtilityTools>.Instance, _manager) { SearchClock = new AdvancingClock() };
+        var cancelled = new CancellationToken(true);
+
+        Assert.Contains("No published workspace", await tools.SearchCode("marker", solutionOnly: true));
+        Assert.Contains("No published workspace", await tools.ListDirectoryTree(filePattern: "*", project: "First"));
+        Assert.Contains("Found 1 match(es)", await tools.SearchCode("marker", filePath: _linked));
+        Assert.Contains("Found 1 file(s)", await tools.ListDirectoryTree(_root, filePattern: "*.cs"));
+        Assert.Contains("cancelled", await _tools.SearchCode("marker", project: "First", cancellationToken: cancelled));
+        Assert.Contains("cancelled", await _tools.ListDirectoryTree(_root, filePattern: "*", cancellationToken: cancelled));
+        Assert.Contains("partial", await timed.SearchCode("marker", solutionOnly: true, maxScanSeconds: 1));
+        Assert.Contains("partial", await timed.ListDirectoryTree(filePattern: "*", solutionOnly: true, maxScanSeconds: 1));
+    }
+
+    [Fact]
     public async Task Large_root_sets_are_summarized_without_restricting_the_scan()
     {
         var solution = _solution;
@@ -201,6 +329,52 @@ public sealed class UtilityToolsLinkedSourceTests : IDisposable
         Assert.False(session.Includes(_linked));
         Assert.DoesNotContain(_linked, session.LinkedFiles, InputPathCanon.Comparer);
         Assert.Equal(nestedRoot, session.Includes(Path.Combine(shared, "Neighbor.cs")));
+
+        var combined = await _tools.SearchCode(
+            "disk marker",
+            respectGitIgnore: true,
+            excludeDirectories: "./repo-shared",
+            directoryPaths: nestedRoot ? [parent, shared] : [shared, parent]);
+        Assert.Contains("Keep.cs:1 | disk marker", combined);
+        Assert.Contains("Neighbor.cs:1 | disk marker", combined);
+        Assert.DoesNotContain("Linked.CS:1", combined);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Nested_git_subdirectory_keeps_parent_matches_outside_its_scope(bool parentFirst)
+    {
+        var parent = _directory.CreateSubdirectory("parent");
+        var nested = parent.CreateSubdirectory("nested");
+        var source = nested.CreateSubdirectory("src");
+        var keep = Write(nested.FullName, "Keep.cs");
+        var ignored = Write(source.FullName, "Linked.cs");
+        var other = Write(source.FullName, "Other.cs");
+
+        await RunGitAsync(parent, "init --template=");
+        await RunGitAsync(parent, "add -f nested/Keep.cs nested/src/Linked.cs");
+        BaselineLifecycleFixture.ClearReadOnlyGitObjects(parent.FullName);
+        await RunGitAsync(nested, "init --template=");
+        await RunGitAsync(nested, "add -f Keep.cs");
+        BaselineLifecycleFixture.ClearReadOnlyGitObjects(nested.FullName);
+        File.WriteAllText(Path.Combine(nested.FullName, ".gitignore"), "src/Linked.cs\n");
+
+        var report = await _tools.SearchCode(
+            "disk marker",
+            respectGitIgnore: true,
+            directoryPaths: parentFirst ? [parent.FullName, source.FullName] : [source.FullName, parent.FullName]);
+
+        Assert.Contains("Scanned files: 2.", report);
+        Assert.Contains($"{keep}:1 | disk marker", report);
+        Assert.Contains($"{other}:1 | disk marker", report);
+        Assert.DoesNotContain(ignored, report);
+
+        static async Task RunGitAsync(DirectoryInfo directory, string command)
+        {
+            var result = await GitChangedFilesHelper.RunGitAsync(directory.FullName, command, CancellationToken.None);
+            Assert.True(result.Success, result.Error);
+        }
     }
 
     [Fact]
@@ -382,6 +556,14 @@ public sealed class UtilityToolsLinkedSourceTests : IDisposable
         var path = Path.Combine(directory, name);
         File.WriteAllText(path, "disk marker");
         return path;
+    }
+
+    private void SetSnapshot(Solution solution)
+    {
+        typeof(SolutionManager).GetField("_solution", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(_manager, solution);
+        typeof(SolutionManager).GetField("_loadedPath", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(_manager, Path.Combine(_root, "Loaded.slnx"));
     }
 
     private CodeSearchSession CreateSession()

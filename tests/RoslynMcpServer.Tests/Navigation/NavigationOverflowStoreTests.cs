@@ -42,6 +42,23 @@ public sealed class NavigationOverflowStoreTests : IDisposable
     }
 
     [Fact]
+    public void Each_overflow_chunk_keeps_the_original_snapshot_warning_within_the_chunk_limit()
+    {
+        const string Warning = "[!] Incomplete workspace graph.";
+        var payload = new string('a', NavigationOverflowStore.ChunkChars);
+        var stored = NavigationOverflowStore.TryStore(payload, Warning);
+
+        var first = NavigationOverflowStore.TryTakeChunk(stored.CursorId);
+        var second = NavigationOverflowStore.TryTakeChunk(stored.CursorId);
+
+        Assert.Equal(NavigationOverflowStore.ChunkChars, first.Chunk!.Length);
+        Assert.StartsWith(Warning, first.Chunk);
+        Assert.StartsWith(Warning, second.Chunk);
+        var headerLength = Warning.Length + Environment.NewLine.Length;
+        Assert.Equal(payload, first.Chunk[headerLength..] + second.Chunk![headerLength..]);
+    }
+
+    [Fact]
     public void ExpireForTests_drops_entry()
     {
         var stored = NavigationOverflowStore.TryStore("remainder-body");

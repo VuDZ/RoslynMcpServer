@@ -70,6 +70,14 @@ public sealed class UsageWorkspaceInstrumentationTests
         var loads = events.Where(item => item.GetProperty("ev").GetString() == "load").ToArray();
         Assert.Equal(3, loads.Length);
         Assert.True(loads[0].GetProperty("success").GetBoolean());
+        Assert.Equal("success", loads[0].GetProperty("request_status").GetString());
+        Assert.Equal("success", loads[1].GetProperty("request_status").GetString());
+        Assert.Equal("failed", loads[2].GetProperty("request_status").GetString());
+        Assert.All(loads, item =>
+        {
+            Assert.True(item.GetProperty("snapshot_available").GetBoolean());
+            Assert.True(item.GetProperty("graph_complete").GetBoolean());
+        });
         Assert.False(loads[0].GetProperty("cache_hit").GetBoolean());
         Assert.Equal(watchers.Started, loads[0].GetProperty("watchers").GetInt32());
         Assert.Equal(watchers.Failures.Count, loads[0].GetProperty("watcher_failures").GetInt32());
@@ -376,6 +384,78 @@ public sealed class UsageWorkspaceInstrumentationTests
         Assert.True(calls["waiting_reader"].GetProperty("workspace_read_lock_wait_ms").GetDouble() >= 20);
         Assert.True(calls["cancelled_reader"].GetProperty("workspace_read_lock_wait_ms").GetDouble() >= 20);
         Assert.False(calls["cancelled_reader"].GetProperty("success").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Partial_graph_remains_queryable_across_cache_hits_and_failed_switches()
+    {
+        using var files = new UsageTestFiles();
+        files.CreateProject();
+        var solutionPath = Path.Combine(files.Root, "Partial.slnx");
+        File.WriteAllText(solutionPath, """
+            <Solution>
+              <Project Path="project/App.csproj" />
+              <Project Path="Missing.csproj" />
+            </Solution>
+            """);
+        var source = Path.Combine(files.Root, "project", "Widget.cs");
+        File.WriteAllText(source, "namespace App; public interface IService { } public class Broken : Missing { }");
+        using var usage = new UsageStatisticsService(files.UsageDirectory);
+        var manager = CreateManager(usage);
+        var navigation = new NavigationTools(manager, NullLogger<NavigationTools>.Instance);
+        var tools = new UtilityTools(NullLogger<UtilityTools>.Instance, manager);
+        await usage.StartAsync(CancellationToken.None);
+        try
+        {
+            await manager.LoadAsync(solutionPath);
+            Assert.NotNull(manager.GetCurrentSolution());
+            Assert.False(manager.TryGetIndexStatus(manager.GetCurrentSolution())!.LoadGraphComplete);
+            const string Warning = "Incomplete workspace graph";
+            Assert.Contains(Warning, await navigation.FindSymbolDefinition("IService"));
+            Assert.Contains(Warning, await navigation.FindSymbolDefinition("MissingClass"));
+            Assert.Contains(Warning, await navigation.FindSymbolReferences("IService", filePath: source));
+            Assert.Contains(Warning, await navigation.FindUsages("MissingClass"));
+            Assert.Contains(Warning, await navigation.FindImplementations("MissingClass"));
+            Assert.Contains(Warning, await tools.SearchCode("absent", solutionOnly: true));
+            Assert.Contains(Warning, await tools.ListDirectoryTree(filePattern: "*.cs", solutionOnly: true));
+
+            await manager.LoadAsync(solutionPath);
+            await Assert.ThrowsAsync<FileNotFoundException>(() => manager.LoadAsync(Path.ChangeExtension(solutionPath, ".missing.slnx")));
+            var empty = await navigation.FindImplementations("IService");
+            Assert.Contains(Warning, empty);
+            Assert.Contains("Absence is inconclusive", empty);
+            Assert.Contains("loaded snapshot", empty);
+
+            await manager.LoadAsync(files.ProjectPath);
+            var healthy = await navigation.FindImplementations("IService");
+            Assert.DoesNotContain(Warning, healthy);
+            Assert.Contains("get_diagnostics_for_file", healthy);
+            manager.NoteUnrepresentableSourcePath(Path.Combine(files.Root, "project", "New.cs"));
+            Assert.Contains("Snapshot may be stale", await navigation.FindImplementations("IService"));
+        }
+        finally
+        {
+            await manager.ClearWorkspaceAsync();
+            await usage.StopAsync(CancellationToken.None);
+        }
+
+        var events = await files.ReadEventsAsync(usage);
+        var loads = events.Where(item => item.GetProperty("ev").GetString() == "load").ToArray();
+        Assert.Equal(4, loads.Length);
+        Assert.False(loads[0].GetProperty("cache_hit").GetBoolean());
+        Assert.True(loads[1].GetProperty("cache_hit").GetBoolean());
+        Assert.Equal("partial", loads[0].GetProperty("request_status").GetString());
+        Assert.Equal("partial", loads[1].GetProperty("request_status").GetString());
+        Assert.Equal("failed", loads[2].GetProperty("request_status").GetString());
+        Assert.All(loads.Take(3), item =>
+        {
+            Assert.False(item.GetProperty("success").GetBoolean());
+            Assert.True(item.GetProperty("snapshot_available").GetBoolean());
+            Assert.False(item.GetProperty("graph_complete").GetBoolean());
+            Assert.DoesNotContain("Widget.cs", item.GetRawText(), StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("IService", item.GetRawText());
+        });
+        Assert.True(loads[3].GetProperty("graph_complete").GetBoolean());
     }
 
     private static RoslynMcpFileSettings WriteWorkspaceSettings(UsageTestFiles files)

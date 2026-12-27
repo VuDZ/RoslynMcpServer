@@ -269,6 +269,7 @@ public sealed class FindImplementationsMultiBaseTests
             transitive,
             maxResults: 50,
             preview: false,
+            warning: null,
             CancellationToken.None);
     }
 

@@ -118,6 +118,10 @@ public static class McpServerInfoHelper
         {
             sb.AppendLine("- **Workspace loaded:** no");
         }
+        else if (loadedSolution.ProjectIds.Count == 0)
+        {
+            sb.AppendLine("- **Workspace loaded:** no (0 projects, semantic workspace unavailable)");
+        }
         else
         {
             sb.AppendLine($"- **Workspace loaded:** yes ({loadedSolution.ProjectIds.Count} projects)");
@@ -159,6 +163,12 @@ public static class McpServerInfoHelper
             return;
         }
 
+        if (solution.ProjectIds.Count == 0)
+        {
+            sb.AppendLine("- **Graph at load:** unavailable. Fix the load errors and retry `load_workspace`.");
+            return;
+        }
+
         var elapsed = indexes.PrewarmElapsed is { } time ? $" ({time.TotalMilliseconds:F0} ms)" : string.Empty;
         sb.AppendLine($"- **Search index prewarm:** {indexes.Prewarm}{elapsed}");
         sb.AppendLine("- **Roslyn SQLite cache:** unknown (not exposed by Roslyn)");
@@ -168,6 +178,9 @@ public static class McpServerInfoHelper
             + $"full refresh={(indexes.FullRefreshPending ? "yes" : "no")}");
         sb.AppendLine($"- **TIA baseline:** source capture={indexes.SourceCapture}, assembly read={indexes.AssemblyRead}, "
             + $"full scan required={(indexes.FullScanRequired ? "yes" : "no")}");
+        sb.AppendLine(indexes.LoadGraphComplete
+            ? "- **Graph at load:** complete (no blocking load diagnostics)"
+            : "- **Graph at load:** incomplete. Search can miss projects or references. Check `load_workspace` diagnostics.");
         sb.AppendLine(indexes.StaleDetails is null
             ? "- **Project graph:** no stale signals"
             : "- **Project graph:** may be stale. Call `load_workspace` to refresh.");

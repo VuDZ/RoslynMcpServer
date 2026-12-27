@@ -5,7 +5,7 @@
 решения владельца. Backlog отличается от архива завершённых работ.
 
 - [Как помочь агенту выбрать затронутые тесты](task-01-tia-agent-adoption-hi.md) — 2026-12-26, отдельное исследование TIA на решениях с 200+ проектами. Отложено.
-- [1.8.0 и подготовка к 2.0 — список работ и предложений](../workspace-indexes-1.8/backlog.md) — 2026-12-26, принятые серии, замечания, исследования и отложенные предложения.
+- [RoslynMcpServer 1.8.x и подготовка к 2.0](../workspace-indexes-1.8/backlog.md) — 2026-12-27, P0 в 1.8.1, кандидаты P1, исследования и оценка каталога.
 - [Workspace load cache v2](workspace-load-cache/README.md) — **заморожено 2026-11-21**
   вместе с [workspace state cache](../workspace-state-cache/README.md); документы и тесты
   удалены из `main`, история — в теге `archive/research-workspace-state-cache`.

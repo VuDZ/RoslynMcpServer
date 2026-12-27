@@ -59,7 +59,7 @@ internal static class NavigationOverflowStore
         }
     }
 
-    public static StoreOutcome TryStore(string remainderText)
+    public static StoreOutcome TryStore(string remainderText, string? warning = null)
     {
         ArgumentNullException.ThrowIfNull(remainderText);
 
@@ -92,7 +92,7 @@ internal static class NavigationOverflowStore
             }
 
             var id = Guid.NewGuid().ToString("N");
-            var entry = new Entry(id, remainderText, _timeProvider.GetUtcNow());
+            var entry = new Entry(id, remainderText, _timeProvider.GetUtcNow(), warning);
             var node = Order.AddLast(entry);
             ById[id] = node;
             return StoreOutcome.Stored(id);
@@ -120,8 +120,10 @@ internal static class NavigationOverflowStore
 
             var entry = node.Value;
             var remaining = entry.Remaining;
-            var take = Math.Min(ChunkChars, remaining.Length);
-            var chunk = remaining[..take];
+            // A cursor can outlive a workspace switch. Keep the warning from the original query.
+            var header = entry.Warning is null ? string.Empty : entry.Warning + Environment.NewLine;
+            var take = Math.Min(ChunkChars - header.Length, remaining.Length);
+            var chunk = header + remaining[..take];
             var leftover = remaining[take..];
 
             if (leftover.Length == 0)
@@ -166,7 +168,7 @@ internal static class NavigationOverflowStore
         Order.Remove(node);
     }
 
-    private readonly record struct Entry(string Id, string Remaining, DateTimeOffset CreatedUtc);
+    private readonly record struct Entry(string Id, string Remaining, DateTimeOffset CreatedUtc, string? Warning);
 
     internal readonly struct StoreOutcome
     {
@@ -320,10 +322,15 @@ internal static class NavigationListingHelper
         StringBuilder sb,
         IReadOnlyList<string> lines,
         int maxResults,
-        string itemNoun)
+        string itemNoun,
+        string? warning = null)
     {
         ArgumentNullException.ThrowIfNull(sb);
         ArgumentNullException.ThrowIfNull(lines);
+        if (warning is not null)
+        {
+            sb.Insert(0, warning + Environment.NewLine);
+        }
 
         maxResults = Math.Clamp(maxResults, MinMaxResults, MaxMaxResultsBound);
         var shown = Math.Min(maxResults, lines.Count);
@@ -352,7 +359,7 @@ internal static class NavigationListingHelper
         var omitted = lines.Count - maxResults;
         sb.AppendLine();
 
-        var store = NavigationOverflowStore.TryStore(remainder);
+        var store = NavigationOverflowStore.TryStore(remainder, warning);
         switch (store.Status)
         {
             case NavigationOverflowStore.StoreStatus.Stored:

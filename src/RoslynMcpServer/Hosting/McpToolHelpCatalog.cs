@@ -7,10 +7,18 @@ namespace RoslynMcpServer.Hosting;
 public static class McpToolHelpCatalog
 {
     private const string NavigationListingHelp =
-        " Set preview=true for up to 400 source characters per location (defaults to RoslynMcp.jsonc preview or false). "
+        " An incomplete or stale workspace can hide matches even on empty pages. Check load_workspace diagnostics. "
+        + "A complete project graph may still have binding errors. Check get_diagnostics_for_file. "
+        + "Set preview=true for up to 400 source characters per location (defaults to RoslynMcp.jsonc preview or false). "
         + "maxResults limits the first page to 1–500 entries (default 50 unless overridden by ROSLYN_MCP_MAX_RESULTS or configuration). "
         + "If results are incomplete, pass only overflowCursor to the same tool for each stored chunk. "
         + "Cursors expire after 30 minutes or earlier on eviction. Narrow the search if the remainder is too large to store.";
+
+    private const string FileScopeHelp =
+        "Choose directoryPath (one disk directory), directoryPaths (array of disk roots), filePath (one file), "
+        + "solutionOnly=true or project (name or project path). The last two select loaded source documents, including linked files. "
+        + "Relative directoryPath uses process CWD. Other paths use the workspace directory or CWD without a workspace. "
+        + "Overlapping roots and linked documents contribute each normalized file once. ";
 
     private const string ProjectEditHelp =
         " Relative project paths resolve from the loaded workspace directory, or the process working directory when no workspace is loaded. "
@@ -231,7 +239,8 @@ public static class McpToolHelpCatalog
             },
             ["search_code"] = new()
             {
-                Workflow = "Omit directoryPath to search the workspace roots and linked sources. Supply a directory to restrict the search. "
+                Workflow = FileScopeHelp
+                    + "Omit all selectors to search workspace roots and linked sources or CWD. Only this default and directoryPath support ripgrep. "
                     + "The managed walk ignores case unless caseSensitive=true. A capped listing (at most 500 lines) gives a lower bound. Set countOnly=true to count matching lines beyond the cap without listing them. "
                     + "Use cs, .cs or *.cs in extension lists, or * alone for all files. "
                     + "Use excludeDirectories for comma-separated, case-insensitive names. Properties skips that name at any depth, ./Properties only directly under each root. The skipped directory count excludes built-in and Git filters. "
@@ -245,7 +254,13 @@ public static class McpToolHelpCatalog
             },
             ["list_directory_tree"] = new()
             {
-                Workflow = "Relative directoryPath uses process CWD. Depth 0 shows only the root. Depth 1 includes immediate files and directories. Skips bin, obj, .git, and .vs.",
+                Workflow = "Tree mode requires directoryPath. Depth 0 shows only the root. Depth 1 includes immediate entries. "
+                    + "With filePattern, search names at all depths using * and ? (optional **/ prefix), for example **/appsettings*.json. "
+                    + FileScopeHelp
+                    + "Both modes skip bin, obj, .git and .vs. Search accepts excludeDirectories as in search_code. "
+                    + "Known documents show their projects. Repeat the same query with after set to the last full path for the next page.",
+                Pitfalls = "Pages recheck the disk. Restart after changes. File name case follows the platform.",
+                RelatedTools = ["search_code", "list_projects"],
             },
             ["get_method_body"] = new()
             {
