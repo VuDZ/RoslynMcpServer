@@ -69,12 +69,15 @@ public sealed class SolutionManagerPassedLoadArgsTests : IDisposable
             Assert.Matches(@"(?m)^- \*\*Process working set:\*\* [0-9]+\.[0-9] MiB\r?$", initial);
             Assert.Null(manager.GetCurrentSolution());
 
-            await manager.LoadAsync(_csprojPath);
+            var workspace = host.Services.GetRequiredService<WorkspaceTools>();
+            var physical = await workspace.LoadWorkspace(_csprojPath);
+            Assert.DoesNotContain("[Cache hit]", physical);
             var loaded = await tools.GetMcpServerInfo();
             AssertLoadCount(loaded, 1);
             Assert.Contains("Search index prewarm:** disabled", loaded);
 
-            await manager.LoadAsync(_csprojPath);
+            Assert.Contains("[Cache hit]", await workspace.LoadWorkspace(_csprojPath, briefOutput: true));
+            Assert.Contains("[Cache hit]", await workspace.LoadWorkspace(_csprojPath));
             Assert.True(manager.LastLoadWasCacheHit);
             AssertLoadCount(await tools.GetMcpServerInfo(), 1);
 

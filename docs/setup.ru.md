@@ -146,7 +146,7 @@ dotnet publish src/RoslynMcpServer/RoslynMcpServer.csproj -c Release -r win-x64
 | `runtime` | `run`, список тестов, сырой `dotnet` | 3 |
 | `operations` | логи, scratchpad, stop | 4 |
 
-`list_tool_groups` / `get_tool_help` / `enable_tool_group` — Markdown-справка и runtime-включение. `tools/list` остаётся JSON Schema. Если клиент не обновляет список после `tools/list_changed`, перезапустите с `ROSLYN_MCP_TOOL_GROUPS=<group>`. Компактный `tools/list` в UTF-8 занимает **49 234 байта для 55 инструментов full** и **22 264 байта для 17 инструментов lite**.
+`list_tool_groups` / `get_tool_help` / `enable_tool_group` — Markdown-справка и runtime-включение. `tools/list` остаётся JSON Schema. Если клиент не обновляет список после `tools/list_changed`, перезапустите с `ROSLYN_MCP_TOOL_GROUPS=<group>`. Компактный `tools/list` в UTF-8 занимает **49 232 байта для 55 инструментов full** и **22 219 байт для 17 инструментов lite**.
 
 ## Настройка агента
 
@@ -199,6 +199,7 @@ dotnet publish src/RoslynMcpServer/RoslynMcpServer.csproj -c Release -r win-x64
 - Основной лог: `logs/mcp-*.log` в пользовательском каталоге состояния либо в `ROSLYN_MCP_LOG_DIR`.
 - Параметры входящих JSON-RPC и фрагменты ответов исключены из обычной трассировки. `MCP_LOG_INCOMING_RPC=full` включает параметры, `MCP_LOG_INCOMING_RPC_MAX_CHARS` ограничивает длину (по умолчанию 8000, 0 снимает ограничение). `MCP_LOG_INCOMING_RPC=0` отключает входящий журнал.
 - `ROSLYN_MCP_LOG_TOOL_OUTPUT=full` включает подробные ответы. Для диагностики включайте только нужный режим.
+- `ROSLYN_MCP_LOG_SEARCH_PROJECTS=1` добавляет в локальный журнал длительность поиска объявлений, имя и путь для каждого успешно проверенного проекта. По умолчанию сервер пишет сводку поиска, счётчики исключений и записи о сбоях и отмене. Настройка не меняет статистику использования.
 - `read_log_tail` и `tail_tool_log` исключают из лога текст ответа и значение фильтра даже в режиме `full`. Повторная выборка по тому же фильтру не создаёт копий найденных событий.
 - Переменные: `ROSLYN_MCP_WORKSPACE` (корень репо для MSBuild/SDK), `ROSLYN_MCP_TOOL_PROFILE` (`full`/`lite`), `ROSLYN_MCP_TOOL_GROUPS` (`core`, `files`, `navigation`, `editing`, `decompile`, `nuget`, `project`, `runtime`, `operations`; см. **Профили инструментов**), `ROSLYN_MCP_LOG_TOOL_OUTPUT=full`, `ROSLYN_MCP_BUILDHOST_OPTIMIZATIONS=0` (загрузка без оптимизаций BuildHost сервера: ссылки раньше проекта, evaluation наперёд и общий кеш SDK resolution проекта; по умолчанию включены, побеждает `buildhost-optimizations` в `RoslynMcp.jsonc`), `ROSLYN_MCP_BUILDHOST_EVALUATE_AHEAD_WORKERS=<N>` (потоки evaluation наперёд, по умолчанию 4, `0` выключает только её).
 - `ROSLYN_MCP_TEST_ENVIRONMENT_ALLOWLIST` — дополнительные имена для параметра `environment` трёх инструментов запуска тестов. Задайте их в окружении процесса сервера через запятую, например `APP_TEST_MODE,APP_TEST_REGION`. Формат имён `[A-Za-z_][A-Za-z0-9_]*`, регистр важен, маски не поддерживаются. Разрешайте только несекретные настройки тестов, которыми может управлять любой клиент. Не включайте параметры загрузчика, SDK и поиска исполняемых файлов. Встроенный флаг `ROSLYN_MCP_ANALYZER_LIFECYCLE` доступен без настройки.

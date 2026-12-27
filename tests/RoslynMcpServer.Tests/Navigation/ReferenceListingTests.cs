@@ -54,6 +54,33 @@ public sealed class ReferenceListingTests : IClassFixture<ReferenceWorkspaceFixt
     }
 
     [Fact]
+    public async Task Linked_calls_bound_to_a_base_and_its_override_count_once()
+    {
+        var result = await _workspace.Tools.FindUsages("Visit", preview: true);
+        Assert.Contains("Found **2** declaration group(s), **3** location(s)", result);
+        Assert.Contains("parent.Visit();` (Projects: App, Linked)", result);
+        Assert.Contains("child.Visit();` (Projects: App, Linked)", result);
+        Assert.Contains("selected.Visit();` (Projects: App, Linked)", result);
+    }
+
+    [Fact]
+    public async Task One_linked_span_can_select_different_virtual_overloads()
+    {
+        var tools = _workspace.Tools;
+        var (line, column) = _workspace.Position("Score(value);");
+        var address = $"{_workspace.SharedPath}:{line}:{column}";
+        var result = await tools.FindUsages("Score");
+        Assert.Contains("Found **2** declaration group(s), **2** location(s)", result);
+        Assert.Contains($"`Demo.Base.Score` {address} (Projects: Linked)", result);
+        Assert.Contains($"`Demo.Derived.Score` {address} (Projects: App)", result);
+
+        var qualified = await tools.FindSymbolReferences("Demo.Base.Score");
+        Assert.Contains("Found **1** declaration group(s), **2** location(s)", qualified);
+        Assert.Contains($"{address} (Projects: Linked)", qualified);
+        Assert.Contains($"{address} (Projects: App)", qualified);
+    }
+
+    [Fact]
     public async Task One_span_can_bind_to_different_declaration_groups()
     {
         var result = await _workspace.Tools.FindUsages("Ping");

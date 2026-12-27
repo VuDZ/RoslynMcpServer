@@ -192,6 +192,82 @@ public sealed class UtilityToolsLinkedSourceTests : IDisposable
     }
 
     [Fact]
+    public async Task Project_suffix_suggestions_are_bounded_and_never_select_a_scope()
+    {
+        var first = _solution.Projects.First();
+        var second = _solution.Projects.Last();
+        var single = _solution.WithProjectName(first.Id, "Sample.netcore");
+        SetSnapshot(single);
+        Assert.Contains("project=Sample.netcore", await _tools.SearchCode("marker", project: "sample"));
+        var pair = single.WithProjectName(second.Id, "Sample.netlegacy");
+        SetSnapshot(pair);
+        foreach (var response in new[]
+        {
+            await _tools.SearchCode("marker", project: "Sample"),
+            await _tools.ListDirectoryTree(filePattern: "*.cs", project: "Sample"),
+            await _tools.GetProjectGraph(project: "Sample"),
+        })
+        {
+            Assert.Contains("was not found", response);
+            Assert.Contains("Sample.netcore", response);
+            Assert.Contains("Sample.netlegacy", response);
+            Assert.DoesNotContain("disk marker", response);
+        }
+
+        Assert.Contains("Found 2 match(es)", await _tools.SearchCode("marker", project: "sample.netcore"));
+        var many = pair;
+        for (var index = 0; index < 6; index++)
+        {
+            many = many.AddProject(ProjectId.CreateNewId(), $"Sample.{index}", $"Sample.{index}", LanguageNames.CSharp);
+        }
+
+        SetSnapshot(many);
+        var bounded = await _tools.SearchCode("marker", project: "Sample");
+        Assert.Contains("3 more", bounded);
+        Assert.DoesNotContain("Sample.5", bounded);
+        SetSnapshot(pair.WithProjectName(first.Id, "Sample"));
+        Assert.Contains("Found 2 match(es)", await _tools.SearchCode("marker", project: "Sample"));
+    }
+
+    [Theory]
+    [InlineData("xaml")]
+    [InlineData("json")]
+    [InlineData("csproj")]
+    public async Task Empty_non_source_queries_suggest_disk_scope_without_searching_it(string extension)
+    {
+        var name = $"Outside.{extension}";
+        _ = Write(_root, name);
+        var text = await _tools.SearchCode("disk marker", includeExtensions: extension, solutionOnly: true);
+        var files = await _tools.ListDirectoryTree(filePattern: $"*.{extension}", project: "First");
+        foreach (var response in new[] { text, files })
+        {
+            Assert.Contains("`directoryPath`", response);
+            Assert.DoesNotContain(name, response);
+        }
+
+        Assert.Contains(name, await _tools.ListDirectoryTree(_root, filePattern: $"*.{extension}"));
+    }
+
+    [Theory]
+    [InlineData(-5, 1)]
+    [InlineData(501, 500)]
+    public async Task Search_options_report_limits_invalid_timeouts_and_tree_mode(int requested, int limit)
+    {
+        var text = await _tools.SearchCode("marker", _root, maxResults: requested);
+        var files = await _tools.ListDirectoryTree(_root, filePattern: "*.cs", maxResults: requested);
+        foreach (var response in new[] { text, files })
+        {
+            Assert.Contains($"maxResults: {limit} (clamped from {requested}). Valid range: 1-500.", response);
+        }
+
+        Assert.Contains("`maxScanSeconds` must be >= 0", await _tools.SearchCode("marker", _root, maxScanSeconds: -1));
+        Assert.Contains("`maxScanSeconds` must be >= 0", await _tools.ListDirectoryTree(_root, filePattern: "*", maxScanSeconds: -1));
+        var tree = await _tools.ListDirectoryTree(_root, maxResults: requested);
+        Assert.Contains("require `filePattern`", tree);
+        Assert.Contains("Tree mode accepts only", tree);
+    }
+
+    [Fact]
     public async Task Large_root_sets_are_summarized_without_restricting_the_scan()
     {
         var solution = _solution;

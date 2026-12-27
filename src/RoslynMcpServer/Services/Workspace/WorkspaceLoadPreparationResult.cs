@@ -19,4 +19,5 @@ internal sealed record WorkspaceLoadPreparationResult(
     AnalyzerShadowPublicationPlan? PublicationPlan,
     AnalyzerExecutionObservation ExecutionObservation,
     bool ShadowCopyAnalyzersEnabled,
-    string? ProjectGraphStaleHint);
+    string? ProjectGraphStaleHint,
+    bool CacheHit);

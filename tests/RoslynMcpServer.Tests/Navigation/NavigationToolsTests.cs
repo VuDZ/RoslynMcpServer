@@ -315,6 +315,16 @@ public sealed class NavigationToolsTests
         Assert.Contains("no matching event declarations", missing, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Unsupported_interface_kind_suggests_type_without_reporting_a_scope_conflict()
+    {
+        var tools = new NavigationTools(SolutionManagerTestFactory.Create(), NullLogger<NavigationTools>.Instance);
+        var result = await tools.FindSymbolDefinition("IWidget", symbolKind: "interface");
+        Assert.Contains("interface", result);
+        Assert.Contains("symbolKind=type", result);
+        Assert.DoesNotContain("filePath", result);
+    }
+
     [Theory]
     [InlineData("invalid", null)]
     [InlineData("property", "Sample.cs")]
@@ -541,6 +551,80 @@ public sealed class NavigationToolsTests
         Assert.Contains("No declaration matches FQN `Demo.IItem<T>`.", miss, StringComparison.Ordinal);
         Assert.Contains("  - `global::IItem<T>`", miss, StringComparison.Ordinal);
         Assert.Contains("  - `Demo.Box<TOuter>.IItem<TFirst, TSecond>`", miss, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Generic_source_types_use_the_same_arity_in_each_name_search()
+    {
+        await using var fixture = await Fixture.CreateAsync(additionalSource: """
+            namespace Demo;
+            public interface IFilter { }
+            public interface IFilter<TValue> { }
+            public interface IFilter<TKey, TValue> { }
+            public class Single : IFilter<string> { }
+            public class Pair : IFilter<int, string> { }
+            """);
+
+        var tools = fixture.Tools;
+        foreach (var name in new[] { "ifilter<T>", "IFilter`1", "Demo.IFilter<T>", "global::Demo.IFilter`1" })
+        {
+            var definition = await tools.FindSymbolDefinition(name, symbolKind: "type", preview: true);
+            Assert.Contains("interface IFilter<TValue>", definition);
+            Assert.DoesNotContain("interface IFilter<TKey", definition);
+            Assert.DoesNotContain("interface IFilter {", definition);
+            var implementations = await tools.FindImplementations(name);
+            Assert.Contains("1. `Single`", implementations);
+            Assert.DoesNotContain("`Pair`", implementations);
+        }
+
+        Assert.Contains("class Pair", await tools.FindUsages("Demo.IFilter<T, U>", preview: true));
+        Assert.Contains("class Pair", await tools.FindSymbolReferences("IFilter`2", preview: true));
+        Assert.Contains("No declaration matches FQN", await tools.FindSymbolDefinition("demo.IFilter`1"));
+        Assert.Contains("No declaration matches FQN", await tools.FindImplementations("Wrong.IFilter<T>"));
+        foreach (var invalid in new[] { "IFilter`0", "IFilter`", "IFilter<T", "IFilter<List<T>>", "IFilter`1[T]" })
+        {
+            Assert.Contains("IFilter<T> or IFilter`1", await tools.FindSymbolDefinition(invalid));
+            Assert.Contains("IFilter<T> or IFilter`1", await tools.FindImplementations(invalid));
+        }
+    }
+
+    [Fact]
+    public async Task Virtual_cascades_are_deduplicated_before_counting_and_paging()
+    {
+        await using var fixture = await Fixture.CreateAsync(additionalSource: """
+            namespace Demo;
+            public class Parent { public virtual void Apply() { } public void Apply(int value) { } }
+            public class A : Parent { public override void Apply() { } }
+            public class B : Parent { public override void Apply() { } }
+            public class Other
+            {
+                public void Apply() { }
+                public void Call(Parent parent, A child)
+                {
+                    parent.Apply();
+                    child.Apply();
+                    parent.Apply(1);
+                    Apply();
+                }
+            }
+            """);
+        var tools = fixture.Tools;
+        var first = await tools.FindUsages("Apply", maxResults: 1, preview: true);
+        Assert.Contains("Found **4** declaration group(s), **4** location(s)", first);
+        Assert.Contains("`Demo.Parent.Apply` (method, 2 overloads", first);
+        Assert.Contains("`Demo.B.Apply`", first);
+        Assert.Contains("Showing 1 of 4 location(s)", first);
+        var cursor = first.Split('`').Single(part => Guid.TryParseExact(part, "N", out _));
+        var all = first + Environment.NewLine + await tools.FindUsages(overflowCursor: cursor);
+        Assert.Equal(4, all.Split("Implementations.cs:").Length - 1);
+        Assert.Contains("parent.Apply();", all);
+        Assert.Contains("child.Apply();", all);
+        Assert.Contains("parent.Apply(1);", all);
+        Assert.Contains("`Demo.Other.Apply`", all);
+        Assert.Contains("**4** location(s)", await tools.FindSymbolReferences("Apply"));
+        var specific = await tools.FindUsages("Demo.A.Apply", preview: true);
+        Assert.Contains("parent.Apply();", specific);
+        Assert.DoesNotContain("parent.Apply(1);", specific);
     }
 
     private sealed class Fixture : IAsyncDisposable

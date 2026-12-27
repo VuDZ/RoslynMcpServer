@@ -36,7 +36,11 @@ internal static class LinkedDocumentSelector
         return ([selected], null);
     }
 
-    internal static (Project? Project, string? Error) SelectProject(Solution solution, string project, string? workspacePath)
+    internal static (Project? Project, string? Error) SelectProject(
+        Solution solution,
+        string project,
+        string? workspacePath,
+        bool suggestNames = false)
     {
         project = project.Trim();
         if (project.Length == 0)
@@ -55,16 +59,44 @@ internal static class LinkedDocumentSelector
 
         if (matches.Length == 0)
         {
-            return (null, $"Project `{project}` was not found in the loaded workspace. See `list_projects`.");
+            return (null, suggestNames
+                ? ProjectNotFound(solution, project)
+                : $"Project `{project}` was not found in the loaded workspace. See `list_projects`.");
         }
 
         if (matches.Length > 1)
         {
-            var choices = matches.Select(match => $"{match.Name} ({match.FilePath ?? match.Id.ToString()})");
-            return (null, $"Project `{project}` is ambiguous. Supply a unique name or project path. Matches: {string.Join(", ", choices)}.");
+            return (null, $"Project `{project}` is ambiguous. Supply a unique name or project path. "
+                + FormatMatches(matches, suggestNames ? SuggestionLimit : matches.Length));
         }
 
         return (matches[0], null);
+    }
+
+    private const int SuggestionLimit = 5;
+
+    internal static string ProjectNotFound(Solution solution, string project)
+    {
+        var message = $"Project `{project}` was not found in the loaded workspace.";
+        var candidates = solution.Projects
+            .Where(candidate => candidate.Name.StartsWith(project + ".", StringComparison.OrdinalIgnoreCase)
+                || candidate.Name.StartsWith(project + " (", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(candidate => candidate.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(candidate => candidate.FilePath, StringComparer.Ordinal)
+            .ToArray();
+        return candidates.Length switch
+        {
+            0 => message + " See `list_projects`.",
+            1 => message + $" Try `project={candidates[0].Name}`.",
+            _ => message + " Choose an exact name or project path. " + FormatMatches(candidates, SuggestionLimit),
+        };
+    }
+
+    private static string FormatMatches(Project[] matches, int limit)
+    {
+        var choices = matches.Take(limit).Select(match => $"{match.Name} ({match.FilePath ?? match.Id.ToString()})");
+        var more = matches.Length > limit ? $" See `list_projects` for {matches.Length - limit} more." : string.Empty;
+        return $"Matches: {string.Join(", ", choices)}.{more}";
     }
 
     private static Document[] GetContexts(Document document)

@@ -72,9 +72,11 @@ public sealed class ReferenceWorkspaceFixture : IAsyncLifetime
         #if APP
         using Active = Demo.First;
         using Receiver = Demo.Derived;
+        using Input = System.String;
         #else
         using Active = Demo.Second;
         using Receiver = Demo.Base;
+        using Input = System.Int32;
         #endif
 
         namespace Left { internal class Key { } }
@@ -85,10 +87,18 @@ public sealed class ReferenceWorkspaceFixture : IAsyncLifetime
             internal static class First { public static void Ping() { } }
             internal static class Second { public static void Ping() { } }
 
-            internal class Base { public virtual void Visit() { } }
+            internal class Base
+            {
+                public virtual void Visit() { }
+                public virtual void Score(int value) { }
+                public virtual void Score(string value) { }
+            }
+
             internal class Derived : Base
             {
                 public override void Visit() { }
+                public override void Score(int value) { }
+                public override void Score(string value) { }
             }
 
             internal static class Commands
@@ -109,6 +119,8 @@ public sealed class ReferenceWorkspaceFixture : IAsyncLifetime
                     child.Visit();
                     Receiver selected = child;
                     selected.Visit();
+                    Input value = default;
+                    selected.Score(value);
                     Active.Ping();
                     _ = nameof(Commands.CheckShape);
                     "text".CheckShape(1);

@@ -74,7 +74,7 @@ internal sealed class SearchScope
             return new SearchScope { Solution = solution };
         }
 
-        var (match, error) = LinkedDocumentSelector.SelectProject(solution, project, workspacePath);
+        var (match, error) = LinkedDocumentSelector.SelectProject(solution, project, workspacePath, suggestNames: true);
         if (match is null)
         {
             throw new ArgumentException(error);

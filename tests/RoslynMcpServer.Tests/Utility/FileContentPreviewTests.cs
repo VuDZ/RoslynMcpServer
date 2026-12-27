@@ -11,6 +11,112 @@ namespace RoslynMcpServer.Tests.Utility;
 public sealed class FileContentPreviewTests
 {
     [Fact]
+    public async Task Range_pages_preserve_a_long_line_including_surrogate_pairs_and_the_next_line()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            var tools = new UtilityTools(NullLogger<UtilityTools>.Instance, SolutionManagerTestFactory.Create());
+            var line = "x" + string.Concat(Enumerable.Repeat("\U0001F332", 20_000));
+            await File.WriteAllTextAsync(path, "skipped\r\n" + line + "\rend");
+            var first = await tools.ReadFileRange(path, 2, 2);
+            Assert.InRange(first.Length, 1, FileContentPreview.CharacterLimit);
+            Assert.Contains("Range truncated", first);
+            var prefix = first.Split(Environment.NewLine)[0]["2 | ".Length..];
+            Assert.False(char.IsHighSurrogate(prefix[^1]));
+            Assert.Contains($"`startLine=2`, `startColumn={prefix.Length + 1}`, `lineCount=2`", first);
+            var last = await tools.ReadFileRange(path, 2, 2, startColumn: prefix.Length + 1);
+            Assert.Equal($"2 | {line[prefix.Length..]}{Environment.NewLine}3 | end", last);
+            Assert.Contains("Invalid `startColumn`", await tools.ReadFileRange(path, 2, 1, startColumn: 3));
+            Assert.Contains("cancelled", await tools.ReadFileRange(path, 1, 1, new CancellationToken(true)));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Range_caps_lines_and_reads_only_a_bounded_prefix_of_a_large_file()
+    {
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(new string('x', 1_000_000)));
+        using var reader = new StreamReader(stream);
+        var first = FileContentPreview.ReadRange(reader, 1, int.MaxValue, 1, CancellationToken.None);
+        Assert.Contains("Range truncated", first);
+        Assert.InRange(stream.Position, 1, 34_048);
+
+        using var lines = new StringReader(string.Concat(Enumerable.Repeat("\r\n", 501)));
+        var page = FileContentPreview.ReadRange(lines, 1, 501, 1, CancellationToken.None);
+        Assert.Contains("500 | ", page);
+        Assert.Contains("`startLine=501`, `startColumn=1`, `lineCount=1`", page);
+    }
+
+    [Fact]
+    public async Task Range_rejects_binary_data_even_on_a_single_requested_line()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            var tools = new UtilityTools(NullLogger<UtilityTools>.Instance, SolutionManagerTestFactory.Create());
+            await File.WriteAllBytesAsync(path, [0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]);
+            Assert.StartsWith("Error: Binary", await tools.ReadFileRange(path, 1, 1));
+            await File.WriteAllBytesAsync(path, [65, 0, 66]);
+            Assert.StartsWith("Error: Binary", await tools.ReadFileRange(path, 1, 1));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task Range_rejects_binary_PGM_data_after_the_requested_lines(int lineCount)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            var tools = new UtilityTools(NullLogger<UtilityTools>.Instance, SolutionManagerTestFactory.Create());
+            await File.WriteAllBytesAsync(path, "P5\n3 1\n255\nA\n\0"u8.ToArray());
+
+            var reply = await tools.ReadFileRange(path, 1, lineCount);
+
+            Assert.StartsWith("Error: Binary", reply);
+            Assert.DoesNotContain("4 | A", reply);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData(65001)]
+    [InlineData(1200)]
+    [InlineData(1201)]
+    [InlineData(12000)]
+    [InlineData(12001)]
+    public async Task Range_honors_BOM_and_preserves_EOF_semantics(int codePage)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            var tools = new UtilityTools(NullLogger<UtilityTools>.Instance, SolutionManagerTestFactory.Create());
+            await File.WriteAllTextAsync(path, "first\n\u03b1\r\n\U0001F332\r", Encoding.GetEncoding(codePage));
+            var two = $"2 | \u03b1{Environment.NewLine}3 | \U0001F332";
+            Assert.Equal(two, await tools.ReadFileRange(path, 2, 2));
+            Assert.Equal(two + Environment.NewLine + "[!] Reached end of file. Returned 2 of requested 3 lines.",
+                await tools.ReadFileRange(path, 2, 3));
+            Assert.Contains("out of bounds (file has 3 lines)", await tools.ReadFileRange(path, 4, 1));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public async Task LongSingleLineStopsNearTheCharacterBudget()
     {
         var bytes = Encoding.UTF8.GetBytes(new string('x', 1_000_000));

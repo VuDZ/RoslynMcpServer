@@ -18,22 +18,21 @@ namespace RoslynMcpServer.Tools;
 
 public sealed class CodeAnalysisTools
 {
-    private readonly SolutionManager _solutionManager;
-    private readonly ILogger<CodeAnalysisTools> _logger;
-
     public CodeAnalysisTools(SolutionManager solutionManager, ILogger<CodeAnalysisTools> logger)
     {
         _solutionManager = solutionManager;
         _logger = logger;
     }
 
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
+    public Task<string> GetClassSkeleton(string filePath, CancellationToken cancellationToken) =>
+        GetClassSkeleton(filePath, includePositions: false, cancellationToken);
+
     [McpServerTool(Name = "get_class_skeleton", Title = "Get C# class skeleton")]
-    [Description(
-        "Returns type and member signatures for a .cs file in the loaded workspace. Requires load_workspace. "
-        + "For raw disk use get_code_skeleton; for NuGet/DLLs use get_decompiled_class_skeleton.")]
+    [Description("Workspace type and member signatures. For disk use get_code_skeleton.")]
     public async Task<string> GetClassSkeleton(
-        [Description("Path to a .cs file in the loaded workspace.")]
-        string filePath,
+        [Description("Workspace .cs file.")] string filePath,
+        [Description("Add 1-based line:column.")] bool includePositions = false,
         CancellationToken cancellationToken = default)
     {
         var fullPath = _solutionManager.ResolvePathAgainstWorkspace(filePath);
@@ -62,7 +61,7 @@ public sealed class CodeAnalysisTools
                 $"Could not obtain semantic model or syntax tree for file: `{fullPath}`.");
         }
 
-        var walker = new ClassSkeletonWalker();
+        var walker = new ClassSkeletonWalker(includePositions);
         walker.Visit(syntaxRoot);
 
         var skeleton = walker.GetText();
@@ -794,11 +793,8 @@ public sealed class CodeAnalysisTools
             || accessibility == DecompilerAccessibility.ProtectedOrInternal;
     }
 
-    private sealed class ClassSkeletonWalker : CSharpSyntaxWalker
+    private sealed class ClassSkeletonWalker(bool includePositions) : CSharpSyntaxWalker
     {
-        private readonly StringBuilder _builder = new();
-        private int _indentLevel;
-
         public string GetText() => _builder.ToString().TrimEnd();
 
         public override void VisitCompilationUnit(CompilationUnitSyntax node)
@@ -818,7 +814,8 @@ public sealed class CodeAnalysisTools
 
             foreach (var member in node.Members)
             {
-                Visit(WriteLeadingRegions(member));
+                WriteRegions(member.GetLeadingTrivia());
+                Visit(member);
             }
 
             WriteRegions(node.EndOfFileToken.LeadingTrivia);
@@ -832,7 +829,8 @@ public sealed class CodeAnalysisTools
             WriteUsings(node.Usings);
             foreach (var member in node.Members)
             {
-                Visit(WriteLeadingRegions(member));
+                WriteRegions(member.GetLeadingTrivia());
+                Visit(member);
             }
 
             WriteRegions(node.CloseBraceToken.LeadingTrivia);
@@ -848,46 +846,22 @@ public sealed class CodeAnalysisTools
             WriteUsings(node.Usings);
             foreach (var member in node.Members)
             {
-                Visit(WriteLeadingRegions(member));
+                WriteRegions(member.GetLeadingTrivia());
+                Visit(member);
             }
         }
 
-        public override void VisitClassDeclaration(ClassDeclarationSyntax node)
-        {
-            WriteLine(BuildTypeHeader(node.AttributeLists, node.Modifiers, "class", node.Identifier.Text, node.TypeParameterList, node.BaseList, node.ConstraintClauses));
-            WriteLine("{");
-            _indentLevel++;
-            WriteMemberSkeletons(node);
-            _indentLevel--;
-            WriteLine("}");
-            WriteLine();
-        }
+        public override void VisitClassDeclaration(ClassDeclarationSyntax node) => WriteType(node, "class");
 
-        public override void VisitInterfaceDeclaration(InterfaceDeclarationSyntax node)
-        {
-            WriteLine(BuildTypeHeader(node.AttributeLists, node.Modifiers, "interface", node.Identifier.Text, node.TypeParameterList, node.BaseList, node.ConstraintClauses));
-            WriteLine("{");
-            _indentLevel++;
-            WriteMemberSkeletons(node);
-            _indentLevel--;
-            WriteLine("}");
-            WriteLine();
-        }
+        public override void VisitInterfaceDeclaration(InterfaceDeclarationSyntax node) => WriteType(node, "interface");
 
-        public override void VisitStructDeclaration(StructDeclarationSyntax node)
-        {
-            WriteLine(BuildTypeHeader(node.AttributeLists, node.Modifiers, "struct", node.Identifier.Text, node.TypeParameterList, node.BaseList, node.ConstraintClauses));
-            WriteLine("{");
-            _indentLevel++;
-            WriteMemberSkeletons(node);
-            _indentLevel--;
-            WriteLine("}");
-            WriteLine();
-        }
+        public override void VisitStructDeclaration(StructDeclarationSyntax node) => WriteType(node, "struct");
 
-        public override void VisitRecordDeclaration(RecordDeclarationSyntax node)
+        public override void VisitRecordDeclaration(RecordDeclarationSyntax node) => WriteType(node, GetRecordKindLabel(node));
+
+        private void WriteType(TypeDeclarationSyntax node, string keyword)
         {
-            WriteLine(BuildRecordHeader(node, GetRecordKindLabel(node)));
+            WriteLine(BuildTypeHeader(node, keyword), [node.Identifier]);
             WriteLine("{");
             _indentLevel++;
             WriteMemberSkeletons(node);
@@ -909,19 +883,20 @@ public sealed class CodeAnalysisTools
         {
             foreach (var member in type.Members)
             {
-                switch (WriteLeadingRegions(member))
+                WriteRegions(member.GetLeadingTrivia());
+                switch (member)
                 {
                     case FieldDeclarationSyntax field:
-                        WriteLine(ToSingleLine(field));
+                        WriteLine(ToSingleLine(field), field.Declaration.Variables.Select(v => v.Identifier));
                         break;
                     case PropertyDeclarationSyntax property:
-                        WriteLine(ToSingleLine(SanitizeProperty(property)));
+                        WriteLine(ToSingleLine(SanitizeProperty(property)), [property.Identifier]);
                         break;
                     case MethodDeclarationSyntax method:
-                        WriteLine(ToSingleLine(SanitizeMethod(method)));
+                        WriteLine(ToSingleLine(SanitizeMethod(method)), [method.Identifier]);
                         break;
                     case ConstructorDeclarationSyntax ctor:
-                        WriteLine(ToSingleLine(SanitizeConstructor(ctor)));
+                        WriteLine(ToSingleLine(SanitizeConstructor(ctor)), [ctor.Identifier]);
                         break;
                     case ClassDeclarationSyntax nestedClass:
                         VisitClassDeclaration(nestedClass);
@@ -942,18 +917,12 @@ public sealed class CodeAnalysisTools
             WriteRegions(type.CloseBraceToken.LeadingTrivia);
         }
 
-        private MemberDeclarationSyntax WriteLeadingRegions(MemberDeclarationSyntax member)
+        private static SyntaxNode WithoutRegions(SyntaxNode node)
         {
-            // Single-line normalization would put the next signature inside the directive.
+            // Strip regions only for rendering. Rewriting a container resets every descendant's position.
             // See docs/field-feedback-2026-12/verification-175/skeletons.md.
-            var leading = member.GetLeadingTrivia();
-            if (!leading.Any(IsRegion))
-            {
-                return member;
-            }
-
-            WriteRegions(leading);
-            return member.WithLeadingTrivia(leading.Where(trivia => !IsRegion(trivia)));
+            var leading = node.GetLeadingTrivia();
+            return leading.Any(IsRegion) ? node.WithLeadingTrivia(leading.Where(trivia => !IsRegion(trivia))) : node;
         }
 
         private void WriteRegions(SyntaxTriviaList leading)
@@ -979,13 +948,13 @@ public sealed class CodeAnalysisTools
             };
         }
 
-        private static string BuildRecordHeader(RecordDeclarationSyntax node, string keyword)
+        private static string BuildTypeHeader(TypeDeclarationSyntax node, string keyword)
         {
             var parts = new List<string>();
 
             foreach (var attributeList in node.AttributeLists)
             {
-                parts.Add(attributeList.ToFullString().Trim());
+                parts.Add(WithoutRegions(attributeList).ToFullString().Trim());
             }
 
             if (node.Modifiers.Count > 0)
@@ -1001,9 +970,9 @@ public sealed class CodeAnalysisTools
                 parts.Add(node.TypeParameterList.ToFullString().Trim());
             }
 
-            if (node.ParameterList is not null && node.ParameterList.Parameters.Count > 0)
+            if (node is RecordDeclarationSyntax { ParameterList.Parameters.Count: > 0 } record)
             {
-                parts.Add(node.ParameterList.ToFullString().Trim());
+                parts.Add(record.ParameterList.ToFullString().Trim());
             }
 
             if (node.BaseList is not null)
@@ -1014,48 +983,6 @@ public sealed class CodeAnalysisTools
             if (node.ConstraintClauses.Count > 0)
             {
                 parts.Add(string.Join(" ", node.ConstraintClauses.Select(c => c.ToFullString().Trim())));
-            }
-
-            return string.Join(" ", parts.Where(p => !string.IsNullOrWhiteSpace(p)));
-        }
-
-        private static string BuildTypeHeader(
-            SyntaxList<AttributeListSyntax> attributes,
-            SyntaxTokenList modifiers,
-            string keyword,
-            string identifier,
-            TypeParameterListSyntax? typeParameters,
-            BaseListSyntax? baseList,
-            SyntaxList<TypeParameterConstraintClauseSyntax> constraints)
-        {
-            var parts = new List<string>();
-
-            foreach (var attributeList in attributes)
-            {
-                parts.Add(attributeList.ToFullString().Trim());
-            }
-
-            if (modifiers.Count > 0)
-            {
-                parts.Add(string.Join(" ", modifiers.Select(m => m.Text)));
-            }
-
-            parts.Add(keyword);
-            parts.Add(identifier);
-
-            if (typeParameters is not null)
-            {
-                parts.Add(typeParameters.ToFullString().Trim());
-            }
-
-            if (baseList is not null)
-            {
-                parts.Add(baseList.ToFullString().Trim());
-            }
-
-            if (constraints.Count > 0)
-            {
-                parts.Add(string.Join(" ", constraints.Select(c => c.ToFullString().Trim())));
             }
 
             return string.Join(" ", parts.Where(p => !string.IsNullOrWhiteSpace(p)));
@@ -1103,12 +1030,12 @@ public sealed class CodeAnalysisTools
 
         private static string ToSingleLine(SyntaxNode node)
         {
-            return node.NormalizeWhitespace(eol: " ", indentation: string.Empty)
+            return WithoutRegions(node).NormalizeWhitespace(eol: " ", indentation: string.Empty)
                 .ToFullString()
                 .Trim();
         }
 
-        private void WriteLine(string? text = null)
+        private void WriteLine(string? text = null, IEnumerable<SyntaxToken>? identifiers = null)
         {
             if (string.IsNullOrEmpty(text))
             {
@@ -1117,7 +1044,25 @@ public sealed class CodeAnalysisTools
             }
 
             _builder.Append(' ', _indentLevel * 4);
-            _builder.AppendLine(text);
+            _builder.Append(text);
+            if (includePositions && identifiers is not null)
+            {
+                _builder.Append(" // ").AppendJoin(", ", identifiers.Select(FormatPosition));
+            }
+
+            _builder.AppendLine();
         }
+
+        private static string FormatPosition(SyntaxToken identifier)
+        {
+            var position = identifier.GetLocation().GetLineSpan().StartLinePosition;
+            return $"{position.Line + 1}:{position.Character + 1}";
+        }
+
+        private readonly StringBuilder _builder = new();
+        private int _indentLevel;
     }
+
+    private readonly SolutionManager _solutionManager;
+    private readonly ILogger<CodeAnalysisTools> _logger;
 }

@@ -289,6 +289,11 @@ public sealed class UtilityTools
     {
         try
         {
+            if (maxScanSeconds < 0)
+            {
+                return ToolTelemetry.TraceFailureAndReturn(nameof(ListDirectoryTree), InvalidScanTimeout);
+            }
+
             if (filePattern is not null)
             {
                 var solution = _solutionManager.GetCurrentSolution();
@@ -314,7 +319,10 @@ public sealed class UtilityTools
             if (solutionOnly || project is not null || directoryPaths is not null || filePath is not null
                 || excludeDirectories is not null || maxResults is not null || after is not null || maxScanSeconds != 20)
             {
-                return ToolTelemetry.TraceFailureAndReturn(nameof(ListDirectoryTree), "Error: File search options require `filePattern`.");
+                return ToolTelemetry.TraceFailureAndReturn(
+                    nameof(ListDirectoryTree),
+                    "Error: File search options require `filePattern` (for example `*.cs`). "
+                    + "Tree mode accepts only `directoryPath` and `maxDepth`.");
             }
 
             if (string.IsNullOrWhiteSpace(directoryPath))
@@ -451,12 +459,17 @@ public sealed class UtilityTools
         CancellationToken cancellationToken = default) =>
         ReadLogTailCore(nameof(ReadLogTail), filePath, lastNLines, filterKeyword, logCursor, cancellationToken);
 
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
+    public Task<string> ReadFileRange(string filePath, int startLine, int lineCount, CancellationToken cancellationToken) =>
+        ReadFileRange(filePath, startLine, lineCount, startColumn: 1, cancellationToken);
+
     [McpServerTool(Name = "read_file_range", Title = "ReadFileRange")]
-    [Description("Reads a line range from a disk file with original line numbers.")]
+    [Description("Numbered disk text. Follow continuation on truncation.")]
     public Task<string> ReadFileRange(
-        [Description("Path to the file.")] string filePath,
-        [Description("1-based start line.")] int startLine,
-        [Description("Number of lines to read. Must be greater than 0.")] int lineCount,
+        [Description("Text file.")] string filePath,
+        [Description("1-based.")] int startLine,
+        [Description("Positive line count.")] int lineCount,
+        [Description("1-based UTF-16 column on first line.")] long startColumn = 1,
         CancellationToken cancellationToken = default)
     {
         try
@@ -471,6 +484,11 @@ public sealed class UtilityTools
                 return Task.FromResult(ToolTelemetry.TraceFailureAndReturn(nameof(ReadFileRange), "Error: `startLine` must be >= 1."));
             }
 
+            if (startColumn <= 0)
+            {
+                return Task.FromResult(ToolTelemetry.TraceFailureAndReturn(nameof(ReadFileRange), "Error: `startColumn` must be >= 1."));
+            }
+
             if (lineCount <= 0)
             {
                 return Task.FromResult(ToolTelemetry.TraceFailureAndReturn(nameof(ReadFileRange), "Error: `lineCount` must be > 0."));
@@ -482,41 +500,19 @@ public sealed class UtilityTools
                 return Task.FromResult(ToolTelemetry.TraceFailureAndReturn(nameof(ReadFileRange), $"Error: File not found: `{fullPath}`"));
             }
 
-            var result = new List<string>(lineCount);
-            var currentLineNumber = 0;
-            var endLine = checked(startLine + lineCount - 1);
-
-            foreach (var line in File.ReadLines(fullPath))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                currentLineNumber++;
-
-                if (currentLineNumber < startLine)
-                {
-                    continue;
-                }
-
-                if (currentLineNumber > endLine)
-                {
-                    break;
-                }
-
-                result.Add($"{currentLineNumber} | {line}");
-            }
-
-            if (result.Count == 0)
-            {
-                return Task.FromResult(ToolTelemetry.TraceFailureAndReturn(
-                    nameof(ReadFileRange),
-                    $"Start line `{startLine}` is out of bounds for `{fullPath}` (file has {currentLineNumber} lines)."));
-            }
-
-            if (result.Count < lineCount)
-            {
-                result.Add($"[!] Reached end of file. Returned {result.Count} of requested {lineCount} lines.");
-            }
-
-            return Task.FromResult(ToolTelemetry.TraceAndReturn(nameof(ReadFileRange), string.Join(Environment.NewLine, result)));
+            using var reader = new StreamReader(fullPath, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
+            var result = FileContentPreview.ReadRange(reader, startLine, lineCount, startColumn, cancellationToken);
+            return Task.FromResult(ToolTelemetry.TraceAndReturn(nameof(ReadFileRange), result));
+        }
+        catch (DecoderFallbackException)
+        {
+            return Task.FromResult(ToolTelemetry.TraceFailureAndReturn(
+                nameof(ReadFileRange),
+                "Error: Binary data or invalid text encoding. Use UTF-8 or Unicode text with a BOM."));
+        }
+        catch (InvalidDataException ex)
+        {
+            return Task.FromResult(ToolTelemetry.TraceFailureAndReturn(nameof(ReadFileRange), $"Error: {ex.Message}"));
         }
         catch (OperationCanceledException)
         {
@@ -532,6 +528,10 @@ public sealed class UtilityTools
             return Task.FromResult(ToolTelemetry.TraceFailureAndReturn(nameof(ReadFileRange), $"Error: {ex.Message}"));
         }
     }
+
+    private const string InvalidScanTimeout = "Error: `maxScanSeconds` must be >= 0. Use 0 to disable the timeout.";
+    private const string DiskScopeHint =
+        "Only Roslyn source documents were searched. For markup, configuration or project files, replace `solutionOnly` or `project` with `directoryPath` pointing to the disk directory.";
 
     [McpServerTool(Name = "search_code", Title = "SearchCode")]
     [Description(
@@ -562,6 +562,11 @@ public sealed class UtilityTools
             if (string.IsNullOrWhiteSpace(pattern))
             {
                 return ToolTelemetry.TraceFailureAndReturn(nameof(SearchCode), "Error: `pattern` is empty.");
+            }
+
+            if (maxScanSeconds < 0)
+            {
+                return ToolTelemetry.TraceFailureAndReturn(nameof(SearchCode), InvalidScanTimeout);
             }
 
             var resolvedMaxResults = NavigationListingHelper.ResolveMaxResults(
@@ -734,6 +739,7 @@ public sealed class UtilityTools
                     resolvedMaxResults,
                     maxScanSeconds,
                     unusedRipgrepPathNote,
+                    sourceScope: scope?.Solution is not null,
                     cancellationToken)
                 .ConfigureAwait(false);
             return scope?.Solution is { } source ? _solutionManager.WithSearchCoverage(source, result) : result;
@@ -1000,10 +1006,13 @@ public sealed class UtilityTools
         }
 
         var limit = requested.HasValue && requested.Value != effective
-            ? $"maxResults: {effective} (clamped from {requested})."
+            ? FormatClampedLimit(requested.Value, effective.Value)
             : $"maxResults: {effective}.";
         return $"Match mode: {mode}. Matching is {casing}. {limit}";
     }
+
+    private static string FormatClampedLimit(int requested, int effective) =>
+        $"maxResults: {effective} (clamped from {requested}). Valid range: 1-500.";
 
     private async Task<string> SearchCodeManagedWalk(
         string pattern,
@@ -1015,6 +1024,7 @@ public sealed class UtilityTools
         int resolvedMaxResults,
         int maxScanSeconds,
         string? unusedRipgrepPathNote,
+        bool sourceScope,
         CancellationToken cancellationToken)
     {
         var comparison = caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
@@ -1062,6 +1072,11 @@ public sealed class UtilityTools
             (long)scan.Elapsed.TotalMilliseconds);
 
         var report = FormatManagedSearch(scan, pattern, rootsDisplay, matchMode, maxScanSeconds);
+        if (sourceScope && scan.MatchingLines == 0 && !session.Filter.Extensions.SetEquals([".cs"]))
+        {
+            report += Environment.NewLine + DiskScopeHint;
+        }
+
         if (unusedRipgrepPathNote is not null)
         {
             report = unusedRipgrepPathNote + Environment.NewLine + report;
@@ -2026,6 +2041,16 @@ public sealed class UtilityTools
 
         var description = scope.Description ?? FormatRootsForDisplay(scope.Roots);
         result.AppendLine($"Found {listing.Count} file(s) in {description}. Showing {listing.Paths.Count}.");
+        if (maxResults is int requested && requested != limit)
+        {
+            result.AppendLine(FormatClampedLimit(requested, limit));
+        }
+
+        if (scope.Solution is not null && listing.Count == 0 && !Path.GetExtension(filePattern).Equals(".cs", StringComparison.OrdinalIgnoreCase))
+        {
+            result.AppendLine(DiskScopeHint);
+        }
+
         foreach (var path in listing.Paths)
         {
             cancellationToken.ThrowIfCancellationRequested();

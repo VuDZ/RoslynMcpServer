@@ -134,6 +134,7 @@ public sealed class CodeSkeletonToolsTests
                     public int Value { get; set; }
                     #endregion
                     public int Read() => Value;
+                    public int Read(int index) => Value + index;
                     #endregion
                 }
                 #endregion
@@ -154,12 +155,18 @@ public sealed class CodeSkeletonToolsTests
                     "    public int Value { get; set; }",
                     "    #endregion",
                     "    public int Read();",
+                    "    public int Read(int index);",
                     "    #endregion",
                     "}",
                     "#endregion",
                     "```"
                 ],
                 skeleton.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
+
+            var positions = await tool.GetClassSkeleton(file, includePositions: true);
+            Assert.Contains("public int Value { get; set; } // 6:16", positions);
+            Assert.Contains("public int Read(); // 8:16", positions);
+            Assert.Contains("public int Read(int index); // 9:16", positions);
 
             var disk = new CodeSkeletonTools(NullLogger<CodeSkeletonTools>.Instance);
             var direct = await disk.GetCodeSkeleton(file);
