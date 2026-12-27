@@ -104,6 +104,7 @@ public sealed class TestRunEnvironmentTests
     [Fact(Timeout = 180000)]
     public async Task Real_test_process_observes_overrides_across_project_preflight_and_dll_routes()
     {
+        MsBuildBootstrapper.Register();
         var root = Directory.CreateTempSubdirectory("rmcp-test-environment-");
         var manager = SolutionManagerTestFactory.Create();
         try
@@ -128,7 +129,6 @@ public sealed class TestRunEnvironmentTests
                 project, className: "Cases", noBuild: true, configuration: "Release", environment: request);
             AssertRun(specific, flag);
 
-            MsBuildBootstrapper.Register();
             await manager.LoadAsync(solution, CancellationToken.None, configuration: "Release");
             var byFilter = await tools.RunTestByFilter(
                 project, "FullyQualifiedName~Cases", binariesPath: Path.Combine(root.FullName, "bin", "Release", "net10.0"),
